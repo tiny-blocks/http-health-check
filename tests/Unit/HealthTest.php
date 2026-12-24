@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use TinyBlocks\HttpHealthCheck\Health;
 use TinyBlocks\HttpHealthCheck\Status;
 
@@ -44,6 +45,9 @@ final class HealthTest extends TestCase
 
         /** @And the outcome does not report down */
         self::assertFalse($health->isDown());
+
+        /** @And no failure is kept */
+        self::assertNull($health->failure());
     }
 
     public function testDownWhenNoDetailThenStatusIsDownWithoutDetail(): void
@@ -62,5 +66,26 @@ final class HealthTest extends TestCase
 
         /** @And the outcome does not report up */
         self::assertFalse($health->isUp());
+
+        /** @And no failure is kept */
+        self::assertNull($health->failure());
+    }
+
+    public function testFailedWhenFailureGivenThenStatusIsDownWithNeutralDetail(): void
+    {
+        /** @Given the failure of an unreachable dependency */
+        $failure = new RuntimeException(message: 'connection refused by 10.0.0.7');
+
+        /** @When building a health from the failure */
+        $health = Health::failed(failure: $failure);
+
+        /** @Then the outcome reports down */
+        self::assertTrue($health->isDown());
+
+        /** @And the detail is neutral */
+        self::assertSame('The dependency did not answer its health probe.', $health->detail);
+
+        /** @And the given failure is kept beside the detail */
+        self::assertSame($failure, $health->failure());
     }
 }

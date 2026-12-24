@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace TinyBlocks\HttpHealthCheck;
 
 use Doctrine\DBAL\Connection;
-use Throwable;
+use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 
 /**
  * {@see HealthCheck} that verifies database availability through a Doctrine DBAL connection.
@@ -38,14 +38,12 @@ final readonly class DoctrineHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        try {
+        return Attempt::of(probe: function (): Health {
             $query = ($this->query ?? $this->connection->getDatabasePlatform()->getDummySelectSQL());
             $this->connection->executeQuery($query);
 
             return Health::up();
-        } catch (Throwable $exception) {
-            return Health::down(detail: $exception->getMessage());
-        }
+        })->health();
     }
 
     /**

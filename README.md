@@ -9,8 +9,11 @@
     + [Readiness handler](#readiness-handler)
     + [Database checks with Doctrine](#database-checks-with-doctrine)
     + [AWS SSM checks](#aws-ssm-checks)
+    + [HTTP upstream checks](#http-upstream-checks)
     + [Drain marker](#drain-marker)
     + [Custom health checks](#custom-health-checks)
+    + [Redacting a third-party check](#redacting-a-third-party-check)
+    + [Observing failures](#observing-failures)
     + [Readiness payload](#readiness-payload)
 * [License](#license)
 * [Contributing](#contributing)
@@ -36,10 +39,16 @@ registered. The readiness endpoint maps that outcome to an HTTP status.
 | `DEGRADED`    | Every critical check is up, at least one optional check down. | `200`       |
 | `UNAVAILABLE` | At least one critical check is down, or the service drains.   | `503`       |
 
-Two concrete drivers ship with the library: `DoctrineHealthCheck` for databases and `SsmHealthCheck`
-for AWS SSM. Their third-party packages are optional. Install `doctrine/dbal` only when you use the
-Doctrine driver, and `aws/aws-sdk-php` only when you use the SSM driver. Every check exposes a generic
-`component()` category (for example "database"), never a specific host or connection name.
+Three concrete drivers ship with the library: `DoctrineHealthCheck` for databases, `SsmHealthCheck`
+for AWS SSM, and `HttpHealthCheck` for upstream services. The third-party packages of the first two are
+optional. Install `doctrine/dbal` only when you use the Doctrine driver, and `aws/aws-sdk-php` only when
+you use the SSM driver. Every check exposes a generic `component()` category (for example "database"),
+never a specific host or connection name.
+
+The readiness payload never carries the message of an exception, because a driver message can reveal
+hosts, users, and queries ([CWE-209](https://cwe.mitre.org/data/definitions/209.html)). A check that
+fails with an exception reports a fixed neutral detail, and operators receive the original failure
+through a [failure listener](#observing-failures).
 
 ## Installation
 
@@ -87,7 +96,13 @@ use TinyBlocks\HttpHealthCheck\HealthChecks;
 use TinyBlocks\HttpHealthCheck\ReadinessHandler;
 use TinyBlocks\HttpHealthCheck\SsmHealthCheck;
 
-$connection = DriverManager::getConnection(['url' => 'pdo-pgsql://user:pass@localhost:5432/app']);
+$connection = DriverManager::getConnection([
+    'host'     => 'localhost',
+    'user'     => 'user',
+    'dbname'   => 'app',
+    'driver'   => 'pdo_pgsql',
+    'password' => 'pass'
+]);
 $client = new SsmClient(['region' => 'us-east-1', 'version' => 'latest']);
 
 # A failing critical check makes the service UNAVAILABLE (503).
@@ -122,7 +137,13 @@ use TinyBlocks\HttpHealthCheck\DoctrineHealthCheck;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
 
 # doctrine/dbal is only required when you use DoctrineHealthCheck.
-$connection = DriverManager::getConnection(['url' => 'pdo-pgsql://user:pass@localhost:5432/app']);
+$connection = DriverManager::getConnection([
+    'host'     => 'localhost',
+    'user'     => 'user',
+    'dbname'   => 'app',
+    'driver'   => 'pdo_pgsql',
+    'password' => 'pass'
+]);
 
 $checks = HealthChecks::createFromEmpty()
     ->withCritical(
@@ -153,6 +174,50 @@ $checks = HealthChecks::createFromEmpty()
     ->withOptional(check: SsmHealthCheck::from(client: $client)->withName(name: 'parameters'));
 ```
 
+### HTTP upstream checks
+
+`HttpHealthCheck` verifies another service by sending a GET request through the `Http` facade of
+[tiny-blocks/http](https://github.com/tiny-blocks/http). Any 2xx status is UP. Any other status is DOWN,
+with a detail that carries only the status code. An upstream that cannot be reached is DOWN with the
+neutral detail.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\HttpFactory;
+use TinyBlocks\Http\Client\Transports\NetworkTransport;
+use TinyBlocks\Http\Http;
+use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
+
+# Any PSR-18 client works. This one is guzzlehttp/guzzle.
+# The check waits for as long as the client does, so give it a client of its own with a short timeout.
+$client = new Client(config: ['timeout' => 1, 'connect_timeout' => 0.5]);
+
+$http = Http::with(
+    baseUrl: 'https://payment.example.com',
+    transport: NetworkTransport::with(client: $client, factory: new HttpFactory())
+);
+
+$checks = HealthChecks::createFromEmpty()
+    ->withOptional(
+        check: HttpHealthCheck::from(http: $http, path: '/health/live', component: 'payment')
+            ->withName(name: 'primary')
+    );
+```
+
+Two choices keep one failing service from spreading to its callers:
+
+* **Use a short timeout.** Checks run one after the other, so their timeouts add up. The sum must stay
+  below the timeout of the probe that calls your readiness endpoint. PSR-18 does not standardize
+  timeouts, so configure them on the client.
+* **Register the upstream as optional.** A critical upstream takes every instance of your service out of
+  rotation when it goes down, and the services that call yours follow. Optional reports `DEGRADED` and
+  keeps serving. For the same reason, probe the liveness endpoint of the upstream, not its readiness.
+
 ### Drain marker
 
 A drain marker lets an orchestrator gracefully remove an instance from rotation. While the watched
@@ -182,14 +247,18 @@ $handler = ReadinessHandler::from(checks: HealthChecks::createFromEmpty(), drain
 
 Implement `HealthCheck` to verify any dependency. The `component()` is the generic category exposed in
 the report, the optional `name()` distinguishes checks that share a component, and `check()` catches
-its own infrastructure failures and reports a DOWN `Health` instead of letting the exception escape.
+its own infrastructure failures and reports them with `Health::failed()`. The response carries a neutral
+detail, and the exception reaches only the [failure listener](#observing-failures). An exception that
+escapes from a registered check is reported the same way.
+
+The `detail` of `Health::up()` and `Health::down()` is published as given. Write a fixed text there, never
+the message of an exception.
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-use Throwable;
 use TinyBlocks\HttpHealthCheck\Health;
 use TinyBlocks\HttpHealthCheck\HealthCheck;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
@@ -207,13 +276,13 @@ final readonly class RedisHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        # Catch the failure and report DOWN rather than letting it escape.
+        # Hand the exception over instead of publishing its message.
         try {
             $this->client->ping();
 
             return Health::up();
         } catch (Throwable $exception) {
-            return Health::down(detail: $exception->getMessage());
+            return Health::failed(failure: $exception);
         }
     }
 
@@ -226,11 +295,79 @@ final readonly class RedisHealthCheck implements HealthCheck
 $checks = HealthChecks::createFromEmpty()->withOptional(check: new RedisHealthCheck(client: $redis));
 ```
 
+### Redacting a third-party check
+
+`RedactedHealthCheck` decorates a check that you cannot change and that writes its own message in the
+detail. An UP outcome loses its detail, and a DOWN outcome carries the neutral one. The name, the
+component, and any exception caught along the way are preserved. The discarded detail is not kept, so in a
+check of your own prefer `Health::failed()`.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\RedactedHealthCheck;
+
+# $thirdParty is any HealthCheck whose detail is not safe to expose.
+$checks = HealthChecks::createFromEmpty()
+    ->withCritical(check: RedactedHealthCheck::from(check: $thirdParty));
+```
+
+### Observing failures
+
+Implement `FailureListener` to receive the exceptions kept out of the response, each one with the measured
+`DependencyHealth` of its dependency. The listener is optional. Without one, the failures are discarded.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use Psr\Log\LoggerInterface;
+use TinyBlocks\HttpHealthCheck\DependencyHealth;
+use TinyBlocks\HttpHealthCheck\FailureListener;
+use TinyBlocks\HttpHealthCheck\ReadinessHandler;
+
+final readonly class FailureLogger implements FailureListener
+{
+    public function __construct(private LoggerInterface $logger)
+    {
+    }
+
+    public function dependencyFailed(Throwable $failure, DependencyHealth $dependency): void
+    {
+        $this->logger->error('Health check failed.', [
+            'name'      => $dependency->name,
+            'component' => $dependency->component,
+            'exception' => $failure
+        ]);
+    }
+}
+
+$handler = ReadinessHandler::from(checks: $checks)
+    ->withFailureListener(listener: new FailureLogger(logger: $logger));
+```
+
+The listener runs inside the readiness request, once per failure, after every check has finished. An
+exception it throws goes to the PHP error log and never changes the response, so an outage of your logging
+does not take an instance out of rotation. A dependency that is DOWN without an exception, such as an
+upstream that answered `503`, is visible in the payload and does not notify the listener.
+
+Outside HTTP, deliver the failures of a report with `notify`. There, an exception thrown by the listener
+propagates to you. The failure of a single check is also available through `Health::failure()`.
+
+```php
+$checks->report()->notify(listener: $listener);
+```
+
 ### Readiness payload
 
 A successful readiness response carries the aggregate `status` and one entry per check. The `name` and
 `detail` fields appear only when present, so a check without a discriminator omits `name`, and a check
-that is up omits `detail`.
+that is up omits `detail`. The `detail` is a text for people and may change between releases. Automate on
+`status`.
 
 ```json
 {
@@ -243,7 +380,7 @@ that is up omits `detail`.
             "duration_in_milliseconds": 4.21
         },
         {
-            "detail": "ssm is unavailable",
+            "detail": "The dependency did not answer its health probe.",
             "status": "DOWN",
             "critical": false,
             "component": "ssm",

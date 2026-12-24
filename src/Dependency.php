@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace TinyBlocks\HttpHealthCheck;
 
-use Throwable;
+use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 use TinyBlocks\Time\MonotonicClock;
 use TinyBlocks\Time\Stopwatch;
 
@@ -42,18 +42,15 @@ final readonly class Dependency
     /**
      * Runs the wrapped check, timed, and reports the dependency's measured health.
      *
+     * <p>A check that throws is reported DOWN with a neutral detail instead of letting the exception escape.</p>
+     *
      * @param MonotonicClock $clock The clock used to measure the elapsed time.
      * @return DependencyHealth The measured result for this dependency.
      */
     public function measure(MonotonicClock $clock): DependencyHealth
     {
         $stopwatch = Stopwatch::start(clock: $clock);
-
-        try {
-            $health = $this->check->check();
-        } catch (Throwable $exception) {
-            $health = Health::down(detail: $exception->getMessage());
-        }
+        $health = Attempt::of(probe: $this->check->check(...))->health();
 
         return new DependencyHealth(
             name: $this->check->name(),

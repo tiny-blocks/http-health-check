@@ -4,35 +4,58 @@ declare(strict_types=1);
 
 namespace TinyBlocks\HttpHealthCheck;
 
+use Throwable;
+use TinyBlocks\Mapper\Transient;
+
 /**
  * Outcome of a single {@see HealthCheck} execution, pairing a {@see Status} with an optional detail.
+ *
+ * <p>The detail is published in the readiness payload, so it never carries the message of an exception.
+ * The failure caught by the check is kept beside it for the {@see FailureListener}, outside the payload and
+ * outside the array and JSON forms of the outcome.</p>
  */
 final readonly class Health
 {
-    private function __construct(public Status $status, public ?string $detail = null)
-    {
+    private const string UNANSWERED = 'The dependency did not answer its health probe.';
+
+    private function __construct(
+        public ?string $detail,
+        public Status $status,
+        #[Transient] private ?Throwable $failure
+    ) {
     }
 
     /**
      * Builds a Health with UP status.
      *
-     * @param string|null $detail An optional detail describing the healthy state.
+     * @param string|null $detail An optional detail describing the healthy state, safe to expose.
      * @return Health The UP outcome.
      */
     public static function up(?string $detail = null): Health
     {
-        return new Health(status: Status::UP, detail: $detail);
+        return new Health(detail: $detail, status: Status::UP, failure: null);
     }
 
     /**
      * Builds a Health with DOWN status.
      *
-     * @param string|null $detail An optional detail describing the failure.
+     * @param string|null $detail An optional detail describing the failure, safe to expose.
      * @return Health The DOWN outcome.
      */
     public static function down(?string $detail = null): Health
     {
-        return new Health(status: Status::DOWN, detail: $detail);
+        return new Health(detail: $detail, status: Status::DOWN, failure: null);
+    }
+
+    /**
+     * Builds a Health with DOWN status, a neutral detail, and the failure that caused it.
+     *
+     * @param Throwable $failure The failure caught while checking the dependency, never exposed in the payload.
+     * @return Health The DOWN outcome.
+     */
+    public static function failed(Throwable $failure): Health
+    {
+        return new Health(detail: self::UNANSWERED, status: Status::DOWN, failure: $failure);
     }
 
     /**
@@ -53,5 +76,29 @@ final readonly class Health
     public function isDown(): bool
     {
         return $this->status->isDown();
+    }
+
+    /**
+     * Returns the failure caught while checking the dependency.
+     *
+     * @return Throwable|null The original failure, or null when nothing was thrown. Never expose its message.
+     */
+    public function failure(): ?Throwable
+    {
+        return $this->failure;
+    }
+
+    /**
+     * Returns a copy of the Health with the detail redacted.
+     *
+     * @return Health The same status and failure, with no detail when UP and a neutral one when DOWN.
+     */
+    public function redacted(): Health
+    {
+        if ($this->isUp()) {
+            return Health::up();
+        }
+
+        return new Health(detail: self::UNANSWERED, status: $this->status, failure: $this->failure);
     }
 }

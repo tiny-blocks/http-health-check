@@ -96,9 +96,12 @@ final class DoctrineHealthCheckTest extends TestCase
         self::assertTrue($health->isUp());
     }
 
-    public function testCheckWhenConnectionThrowsThenHealthIsDownWithExceptionMessage(): void
+    public function testCheckWhenConnectionThrowsThenHealthIsDownWithNeutralDetail(): void
     {
-        /** @Given a database platform exposing a dummy select */
+        /** @Given the failure of an unreachable database */
+        $failure = new RuntimeException(message: 'access denied for user root');
+
+        /** @And a database platform exposing a dummy select */
         $platform = $this->createStub(AbstractPlatform::class);
 
         /** @And the platform returns its dummy select */
@@ -111,7 +114,7 @@ final class DoctrineHealthCheckTest extends TestCase
         $connection->method('getDatabasePlatform')->willReturn($platform);
 
         /** @And the connection throws on the probe query */
-        $connection->method('executeQuery')->willThrowException(new RuntimeException(message: 'database is down'));
+        $connection->method('executeQuery')->willThrowException($failure);
 
         /** @When checking the database */
         $health = DoctrineHealthCheck::from(connection: $connection)->check();
@@ -119,7 +122,10 @@ final class DoctrineHealthCheckTest extends TestCase
         /** @Then the health is down */
         self::assertTrue($health->isDown());
 
-        /** @And the detail is the exception message */
-        self::assertSame('database is down', $health->detail);
+        /** @And the detail is neutral */
+        self::assertSame('The dependency did not answer its health probe.', $health->detail);
+
+        /** @And the original failure is kept beside the detail */
+        self::assertSame($failure, $health->failure());
     }
 }
