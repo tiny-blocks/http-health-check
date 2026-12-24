@@ -10,8 +10,10 @@ namespace TinyBlocks\HttpHealthCheck;
  * <p>Each implementation checks one external resource and reports its {@see Health}. The
  * {@see component()} is the generic category exposed in the report (for example "database"),
  * never a specific connection or host name. The optional {@see name()} distinguishes checks that
- * share the same component. Implementations catch their own infrastructure failures and return a
- * DOWN {@see Health} rather than letting the exception escape.</p>
+ * share the same component. Implementations catch their own infrastructure failures and return
+ * {@see Health::failed()} rather than letting the exception escape or copying its message into the
+ * detail. An exception that escapes from {@see check()} is reported the same way when the check runs in
+ * {@see HealthChecks}. The other two methods identify the check in the report, so they never throw.</p>
  */
 interface HealthCheck
 {

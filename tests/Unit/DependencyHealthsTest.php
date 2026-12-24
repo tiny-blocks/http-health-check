@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use TinyBlocks\HttpHealthCheck\DependencyHealth;
 use TinyBlocks\HttpHealthCheck\DependencyHealths;
 use TinyBlocks\HttpHealthCheck\Health;
@@ -76,6 +77,27 @@ final class DependencyHealthsTest extends TestCase
 
         /** @Then the readiness is degraded */
         self::assertSame(Readiness::DEGRADED, $readiness);
+    }
+
+    public function testToJsonWhenDependencyFailedThenOmitsTheFailure(): void
+    {
+        /** @Given a dependency down because of an exception with a revealing message */
+        $dependency = new DependencyHealth(
+            name: null,
+            health: Health::failed(failure: new RuntimeException(message: 'refused by 10.0.0.7')),
+            critical: true,
+            component: 'database',
+            durationInMilliseconds: 0.0
+        );
+
+        /** @When serializing the results directly */
+        $json = DependencyHealths::createFrom(elements: [$dependency])->toJson();
+
+        /** @Then only the neutral detail and the status describe the health */
+        self::assertStringContainsString(
+            '"health":{"detail":"The dependency did not answer its health probe.","status":"DOWN"}',
+            $json
+        );
     }
 
     public function testReadinessWhenCriticalCheckIsDownThenUnavailable(): void

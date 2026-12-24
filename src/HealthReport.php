@@ -25,6 +25,20 @@ final readonly class HealthReport
     }
 
     /**
+     * Delivers the failures caught by the checks to the listener.
+     *
+     * <p>An exception thrown by the listener propagates to the caller.</p>
+     *
+     * @param FailureListener $listener The listener receiving each failure with its dependency.
+     */
+    public function notify(FailureListener $listener): void
+    {
+        $this->dependencies->each(
+            actions: static fn(DependencyHealth $dependency) => $dependency->notify(listener: $listener)
+        );
+    }
+
+    /**
      * Returns the HealthReport as an associative array.
      *
      * @return array<string, mixed> The per-check results and the overall status.

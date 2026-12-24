@@ -6,6 +6,7 @@ namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
 use GuzzleHttp\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use TinyBlocks\HttpHealthCheck\DrainMarker;
 use TinyBlocks\HttpHealthCheck\Health;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
@@ -13,10 +14,21 @@ use TinyBlocks\HttpHealthCheck\ReadinessHandler;
 
 final class ReadinessHandlerTest extends TestCase
 {
+    private string $errorLog = '';
+
     private string $markerFile = '';
+
+    protected function setUp(): void
+    {
+        $this->errorLog = (string) tempnam(sys_get_temp_dir(), 'errors');
+        ini_set('error_log', $this->errorLog);
+    }
 
     protected function tearDown(): void
     {
+        ini_restore('error_log');
+        unlink($this->errorLog);
+
         if ($this->markerFile !== '' && file_exists($this->markerFile)) {
             unlink($this->markerFile);
         }
@@ -65,6 +77,64 @@ final class ReadinessHandlerTest extends TestCase
         self::assertStringContainsString('"status":"DEGRADED"', (string) $response->getBody());
     }
 
+    public function testHandleWhenListenerThrowsThenResponseIsUnchanged(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And an optional check that throws */
+        $checks = HealthChecks::createFromEmpty()->withOptional(
+            check: HealthCheckFake::withFailure(failure: new RuntimeException(message: 'refused by 10.0.0.7'))
+        );
+
+        /** @And a listener that throws as well */
+        $listener = FailureListenerFake::withFailure(failure: new RuntimeException(message: 'log disk is full'));
+
+        /** @When handling the request */
+        $response = ReadinessHandler::from(checks: $checks)
+            ->withFailureListener(listener: $listener)
+            ->handle($request);
+
+        /** @Then the response status code is 200 */
+        self::assertSame(200, $response->getStatusCode());
+
+        /** @And the body still reports a degraded status */
+        self::assertStringContainsString('"status":"DEGRADED"', (string) $response->getBody());
+
+        /** @And the error log receives what the listener threw */
+        self::assertStringContainsString(
+            'The failure listener threw RuntimeException: log disk is full',
+            (string) file_get_contents($this->errorLog)
+        );
+    }
+
+    public function testHandleWhenCheckThrowsThenListenerReceivesTheFailure(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And the failure of an unreachable dependency */
+        $failure = new RuntimeException(message: 'connection refused by 10.0.0.7');
+
+        /** @And a listener for the operators */
+        $listener = FailureListenerSpy::create();
+
+        /** @And a readiness handler with a critical check that throws */
+        $handler = ReadinessHandler::from(
+            checks: HealthChecks::createFromEmpty()
+                ->withCritical(check: HealthCheckFake::withFailure(failure: $failure, component: 'database'))
+        )->withFailureListener(listener: $listener);
+
+        /** @When handling the request */
+        $response = $handler->handle($request);
+
+        /** @Then the response status code is 503 */
+        self::assertSame(503, $response->getStatusCode());
+
+        /** @And the listener receives the original failure */
+        self::assertSame($failure, $listener->failures()->first());
+    }
+
     public function testHandleWhenUnavailableThenRespondsServiceUnavailable(): void
     {
         /** @Given a server request to the readiness endpoint */
@@ -84,6 +154,31 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports an unavailable readiness */
         self::assertStringContainsString('"status":"UNAVAILABLE"', (string) $response->getBody());
+    }
+
+    public function testHandleWhenCheckThrowsThenBodyCarriesTheNeutralDetail(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And a readiness handler with a critical check that throws */
+        $handler = ReadinessHandler::from(
+            checks: HealthChecks::createFromEmpty()->withCritical(
+                check: HealthCheckFake::withFailure(failure: new RuntimeException(message: 'refused by 10.0.0.7'))
+            )
+        );
+
+        /** @When handling the request */
+        $response = $handler->handle($request);
+
+        /** @Then the body carries the neutral detail */
+        self::assertStringContainsString(
+            '"detail":"The dependency did not answer its health probe."',
+            (string) $response->getBody()
+        );
+
+        /** @And the body does not carry the exception message */
+        self::assertStringNotContainsString('refused by 10.0.0.7', (string) $response->getBody());
     }
 
     public function testHandleWhenDrainMarkerPresentButNotDrainingThenRunsChecks(): void
@@ -112,6 +207,27 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports a healthy readiness */
         self::assertStringContainsString('"status":"HEALTHY"', (string) $response->getBody());
+    }
+
+    public function testHandleWhenDrainingWithFailureListenerThenRespondsServiceUnavailable(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And an existing drain marker file */
+        $this->markerFile = (string) tempnam(sys_get_temp_dir(), 'drain');
+
+        /** @And a draining readiness handler with a failure listener */
+        $handler = ReadinessHandler::from(
+            checks: HealthChecks::createFromEmpty(),
+            drainMarker: DrainMarker::from(path: $this->markerFile)
+        )->withFailureListener(listener: FailureListenerSpy::create());
+
+        /** @When handling the request */
+        $response = $handler->handle($request);
+
+        /** @Then the drain marker is still honored */
+        self::assertSame(503, $response->getStatusCode());
     }
 
     public function testHandleWhenDrainingThenRespondsServiceUnavailableWithoutRunningChecks(): void

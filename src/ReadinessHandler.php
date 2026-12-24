@@ -8,14 +8,19 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 use TinyBlocks\Http\Server\Response;
+use TinyBlocks\HttpHealthCheck\Internal\ContainedFailureListener;
+use TinyBlocks\HttpHealthCheck\Internal\IgnoringFailureListener;
 
 /**
  * PSR-15 handler for the readiness endpoint. Runs the configured health checks, honoring an optional drain marker.
  */
 final readonly class ReadinessHandler implements RequestHandlerInterface
 {
-    private function __construct(private HealthChecks $checks, private ?DrainMarker $drainMarker = null)
-    {
+    private function __construct(
+        private HealthChecks $checks,
+        private FailureListener $listener,
+        private ?DrainMarker $drainMarker
+    ) {
     }
 
     /**
@@ -27,7 +32,11 @@ final readonly class ReadinessHandler implements RequestHandlerInterface
      */
     public static function from(HealthChecks $checks, ?DrainMarker $drainMarker = null): ReadinessHandler
     {
-        return new ReadinessHandler(checks: $checks, drainMarker: $drainMarker);
+        return new ReadinessHandler(
+            checks: $checks,
+            listener: new IgnoringFailureListener(),
+            drainMarker: $drainMarker
+        );
     }
 
     public function handle(ServerRequestInterface $request): ResponseInterface
@@ -37,11 +46,29 @@ final readonly class ReadinessHandler implements RequestHandlerInterface
         }
 
         $report = $this->checks->report();
+        $report->notify(listener: $this->listener);
 
         if ($report->readiness()->isUnavailable()) {
             return Response::serviceUnavailable(body: $report->toArray());
         }
 
         return Response::ok(body: $report->toArray());
+    }
+
+    /**
+     * Returns a copy of the ReadinessHandler with the failure listener replaced.
+     *
+     * <p>An exception thrown by the listener goes to the PHP error log and never changes the response.</p>
+     *
+     * @param FailureListener $listener The listener notified of the failures left out of the response.
+     * @return ReadinessHandler A new handler notifying the given listener.
+     */
+    public function withFailureListener(FailureListener $listener): ReadinessHandler
+    {
+        return new ReadinessHandler(
+            checks: $this->checks,
+            listener: ContainedFailureListener::from(listener: $listener),
+            drainMarker: $this->drainMarker
+        );
     }
 }

@@ -67,15 +67,16 @@ final class DependencyTest extends TestCase
         self::assertSame(5.0, $result->durationInMilliseconds);
     }
 
-    public function testMeasureWhenCheckThrowsThenHealthIsDownWithExceptionMessage(): void
+    public function testMeasureWhenCheckThrowsThenHealthIsDownWithNeutralDetail(): void
     {
         /** @Given a clock reporting a fixed elapsed time */
         $clock = MonotonicClockFake::withElapsedInNanoseconds(nanoseconds: 5_000_000);
 
-        /** @And a critical dependency over a check that throws */
-        $dependency = Dependency::critical(
-            check: HealthCheckFake::withFailure(failure: new RuntimeException('connection refused'))
-        );
+        /** @And the failure of an unreachable dependency */
+        $failure = new RuntimeException(message: 'connection refused by 10.0.0.7');
+
+        /** @And a critical dependency over a check that throws it */
+        $dependency = Dependency::critical(check: HealthCheckFake::withFailure(failure: $failure));
 
         /** @When measuring the dependency */
         $result = $dependency->measure(clock: $clock);
@@ -83,7 +84,10 @@ final class DependencyTest extends TestCase
         /** @Then the health is down */
         self::assertTrue($result->health->isDown());
 
-        /** @And the detail is the exception message */
-        self::assertSame('connection refused', $result->health->detail);
+        /** @And the detail is neutral */
+        self::assertSame('The dependency did not answer its health probe.', $result->health->detail);
+
+        /** @And the original failure is kept beside the detail */
+        self::assertSame($failure, $result->health->failure());
     }
 }

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace TinyBlocks\HttpHealthCheck;
 
 use Aws\Ssm\SsmClient;
-use Throwable;
+use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 
 /**
  * {@see HealthCheck} that verifies AWS SSM availability through a lightweight describe call.
@@ -34,13 +34,11 @@ final readonly class SsmHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        try {
+        return Attempt::of(probe: function (): Health {
             $this->client->describeParameters(['MaxResults' => 1]);
 
             return Health::up();
-        } catch (Throwable $exception) {
-            return Health::down(detail: $exception->getMessage());
-        }
+        })->health();
     }
 
     /**

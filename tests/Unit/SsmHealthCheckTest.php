@@ -80,11 +80,11 @@ final class SsmHealthCheckTest extends TestCase
         self::assertSame(1, $this->handler->getLastCommand()['MaxResults']);
     }
 
-    public function testCheckWhenDescribeFailsThenHealthIsDownWithExceptionMessage(): void
+    public function testCheckWhenDescribeFailsThenHealthIsDownWithNeutralDetail(): void
     {
         /** @Given the SSM client rejects the describe call */
         $this->handler->append(static function (CommandInterface $command): AwsException {
-            return new AwsException(message: 'ssm is unavailable', command: $command);
+            return new AwsException(message: 'user arn:aws:iam::123456789012:root is denied', command: $command);
         });
 
         /** @When checking the SSM dependency */
@@ -93,7 +93,10 @@ final class SsmHealthCheckTest extends TestCase
         /** @Then the health is down */
         self::assertTrue($health->isDown());
 
-        /** @And the detail is the exception message */
-        self::assertSame('ssm is unavailable', $health->detail);
+        /** @And the detail is neutral */
+        self::assertSame('The dependency did not answer its health probe.', $health->detail);
+
+        /** @And the original failure is kept beside the detail */
+        self::assertInstanceOf(AwsException::class, $health->failure());
     }
 }

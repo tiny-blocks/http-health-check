@@ -19,6 +19,20 @@ final readonly class DependencyHealth
     }
 
     /**
+     * Delivers the failure caught while checking the dependency to the listener, when there is one.
+     *
+     * @param FailureListener $listener The listener receiving the failure.
+     */
+    public function notify(FailureListener $listener): void
+    {
+        $failure = $this->health->failure();
+
+        if (!is_null($failure)) {
+            $listener->dependencyFailed(failure: $failure, dependency: $this);
+        }
+    }
+
+    /**
      * Returns the DependencyHealth as an associative array.
      *
      * @return array<string, mixed> The check result keyed by field.
