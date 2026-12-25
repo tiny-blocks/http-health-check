@@ -88,4 +88,25 @@ final class HealthTest extends TestCase
         /** @And the given failure is kept beside the detail */
         self::assertSame($failure, $health->failure());
     }
+
+    public function testFailedWithDetailWhenBothGivenThenStatusIsDownWithTheGivenDetail(): void
+    {
+        /** @Given the failure of a dependency that refuses connections */
+        $failure = new RuntimeException(message: 'connection refused by 10.0.0.7');
+
+        /** @When building a health from the failure and a detail safe to expose */
+        $health = Health::failedWithDetail(detail: 'The cache is read-only.', failure: $failure);
+
+        /** @Then the outcome reports down */
+        self::assertTrue($health->isDown());
+
+        /** @And the detail is the given one */
+        self::assertSame('The cache is read-only.', $health->detail);
+
+        /** @And the given failure is kept beside the detail */
+        self::assertSame($failure, $health->failure());
+
+        /** @And the JSON form carries nothing from the failure */
+        self::assertStringNotContainsString('10.0.0.7', (string) json_encode($health));
+    }
 }

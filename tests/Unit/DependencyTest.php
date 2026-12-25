@@ -6,8 +6,13 @@ namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use TinyBlocks\Http\Client\Response;
+use TinyBlocks\Http\Client\Transports\InMemoryTransport;
+use TinyBlocks\Http\Code;
+use TinyBlocks\Http\Http;
 use TinyBlocks\HttpHealthCheck\Dependency;
 use TinyBlocks\HttpHealthCheck\Health;
+use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
 
 final class DependencyTest extends TestCase
 {
@@ -89,5 +94,34 @@ final class DependencyTest extends TestCase
 
         /** @And the original failure is kept beside the detail */
         self::assertSame($failure, $result->health->failure());
+    }
+
+    public function testMeasureWhenUpstreamAnswersAnotherStatusThenPayloadCarriesTheStatus(): void
+    {
+        /** @Given a clock reporting a fixed elapsed time */
+        $clock = MonotonicClockFake::withElapsedInNanoseconds(nanoseconds: 5_000_000);
+
+        /** @And an upstream service that answers another status */
+        $http = Http::with(
+            baseUrl: 'https://payment.example.com',
+            transport: InMemoryTransport::with(responses: [Response::with(code: Code::SERVICE_UNAVAILABLE)])
+        );
+
+        /** @And an optional dependency over the upstream */
+        $dependency = Dependency::optional(
+            check: HttpHealthCheck::from(http: $http, path: '/health/live', component: 'payment')
+        );
+
+        /** @When measuring the dependency */
+        $result = $dependency->measure(clock: $clock);
+
+        /** @Then the payload carries the status in the detail and nothing from the failure */
+        self::assertSame([
+            'detail'                   => 'The dependency answered its health probe with status 503.',
+            'status'                   => 'DOWN',
+            'critical'                 => false,
+            'component'                => 'payment',
+            'duration_in_milliseconds' => 5.0
+        ], $result->toArray());
     }
 }

@@ -11,8 +11,8 @@ use TinyBlocks\Mapper\Transient;
  * Outcome of a single {@see HealthCheck} execution, pairing a {@see Status} with an optional detail.
  *
  * <p>The detail is published in the readiness payload, so it never carries the message of an exception.
- * The failure caught by the check is kept beside it for the {@see FailureListener}, outside the payload and
- * outside the array and JSON forms of the outcome.</p>
+ * The failure that caused a DOWN outcome is kept beside it for the {@see FailureListener}, outside the payload
+ * and outside the array and JSON forms of the outcome.</p>
  */
 final readonly class Health
 {
@@ -39,6 +39,8 @@ final readonly class Health
     /**
      * Builds a Health with DOWN status.
      *
+     * <p>The outcome carries no failure, so it is not delivered to the {@see FailureListener}.</p>
+     *
      * @param string|null $detail An optional detail describing the failure, safe to expose.
      * @return Health The DOWN outcome.
      */
@@ -56,6 +58,21 @@ final readonly class Health
     public static function failed(Throwable $failure): Health
     {
         return new Health(detail: self::UNANSWERED, status: Status::DOWN, failure: $failure);
+    }
+
+    /**
+     * Builds a Health with DOWN status, a detail, and the failure that caused it.
+     *
+     * <p>Use it when the check can tell more than the neutral detail of {@see failed()}. The detail is
+     * published as given, so write a fixed text there, never the message of an exception.</p>
+     *
+     * @param string $detail The detail describing the failure, safe to expose.
+     * @param Throwable $failure The failure that caused the outcome, never exposed in the payload.
+     * @return Health The DOWN outcome.
+     */
+    public static function failedWithDetail(string $detail, Throwable $failure): Health
+    {
+        return new Health(detail: $detail, status: Status::DOWN, failure: $failure);
     }
 
     /**
@@ -79,9 +96,9 @@ final readonly class Health
     }
 
     /**
-     * Returns the failure caught while checking the dependency.
+     * Returns the failure that caused the outcome.
      *
-     * @return Throwable|null The original failure, or null when nothing was thrown. Never expose its message.
+     * @return Throwable|null The failure, or null when the outcome carries none. Never expose its message.
      */
     public function failure(): ?Throwable
     {

@@ -7,10 +7,17 @@ namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 use GuzzleHttp\Psr7\ServerRequest;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use TinyBlocks\Http\Client\Response;
+use TinyBlocks\Http\Client\Transports\InMemoryTransport;
+use TinyBlocks\Http\Code;
+use TinyBlocks\Http\Http;
 use TinyBlocks\HttpHealthCheck\DrainMarker;
+use TinyBlocks\HttpHealthCheck\FailureLogger;
 use TinyBlocks\HttpHealthCheck\Health;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
 use TinyBlocks\HttpHealthCheck\ReadinessHandler;
+use TinyBlocks\HttpHealthCheck\RedactedHealthCheck;
 
 final class ReadinessHandlerTest extends TestCase
 {
@@ -253,5 +260,45 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports unavailable without any per-check results */
         self::assertJsonStringEqualsJsonString('{"status":"UNAVAILABLE"}', (string) $response->getBody());
+    }
+
+    public function testHandleWhenRedactedUpstreamAnswersAnotherStatusThenLoggerReceivesWhatTheBodyHides(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And an upstream service that answers another status */
+        $http = Http::with(
+            baseUrl: 'https://payment.example.com',
+            transport: InMemoryTransport::with(responses: [Response::with(code: Code::SERVICE_UNAVAILABLE)])
+        );
+
+        /** @And a redacted optional check over the upstream */
+        $checks = HealthChecks::createFromEmpty()->withOptional(check: RedactedHealthCheck::from(
+            check: HttpHealthCheck::from(http: $http, path: '/health/live', component: 'payment')
+        ));
+
+        /** @And a logger read by the operators */
+        $logger = LoggerSpy::create();
+
+        /** @When handling the request */
+        $response = ReadinessHandler::from(checks: $checks)
+            ->withFailureListener(listener: FailureLogger::from(logger: $logger))
+            ->handle($request);
+
+        /** @Then the body carries the neutral detail */
+        self::assertStringContainsString(
+            '"detail":"The dependency did not answer its health probe."',
+            (string) $response->getBody()
+        );
+
+        /** @And the body does not carry the status */
+        self::assertStringNotContainsString('503', (string) $response->getBody());
+
+        /** @And the logger receives the status */
+        self::assertStringContainsString(
+            '"failure_message":"Health probe returned a non-success status: 503."',
+            (string) json_encode($logger->entries()->first())
+        );
     }
 }

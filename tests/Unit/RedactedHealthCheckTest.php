@@ -88,4 +88,27 @@ final class RedactedHealthCheckTest extends TestCase
         /** @And the original failure is kept beside the detail */
         self::assertSame($failure, $health->failure());
     }
+
+    public function testCheckWhenDecoratedCheckFailsWithDetailThenKeepsTheFailureWithNeutralDetail(): void
+    {
+        /** @Given the failure of a dependency that refuses connections */
+        $failure = new RuntimeException(message: 'connection refused by 10.0.0.7');
+
+        /** @And a check that reports it with its own detail */
+        $check = HealthCheckFake::withHealth(
+            health: Health::failedWithDetail(detail: 'access denied for user root', failure: $failure)
+        );
+
+        /** @When checking the dependency through the redacted check */
+        $health = RedactedHealthCheck::from(check: $check)->check();
+
+        /** @Then the health is down */
+        self::assertTrue($health->isDown());
+
+        /** @And the detail is neutral */
+        self::assertSame('The dependency did not answer its health probe.', $health->detail);
+
+        /** @And the original failure is kept beside the detail */
+        self::assertSame($failure, $health->failure());
+    }
 }

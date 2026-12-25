@@ -6,16 +6,19 @@ namespace TinyBlocks\HttpHealthCheck;
 
 use TinyBlocks\Http\Client\Request;
 use TinyBlocks\Http\Http;
+use TinyBlocks\HttpHealthCheck\Exceptions\HealthProbeUnsuccessful;
 use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 
 /**
  * {@see HealthCheck} that verifies an upstream service by sending a GET request to its health endpoint.
  *
  * <p>Any 2xx status is UP. Any other status is DOWN, with a detail that carries the status code and
- * nothing from the response body. Configure the client behind the {@see Http} facade with a short
- * timeout, because the check waits for as long as the client does. Point it at the liveness endpoint of
- * the upstream and register it as optional, so one unavailable service does not take down the services
- * that call it.</p>
+ * nothing from the response body, and reaches the {@see FailureListener} as
+ * {@see HealthProbeUnsuccessful}.</p>
+ *
+ * <p>Configure the client behind the {@see Http} facade with a short timeout, because the check waits for as
+ * long as the client does. Point it at the liveness endpoint of the upstream and register it as optional, so
+ * one unavailable service does not take down the services that call it.</p>
  */
 final readonly class HttpHealthCheck implements HealthCheck
 {
@@ -54,9 +57,13 @@ final readonly class HttpHealthCheck implements HealthCheck
                 return Health::up();
             }
 
+            $statusCode = $response->statusCode();
             $template = 'The dependency answered its health probe with status %d.';
 
-            return Health::down(detail: sprintf($template, $response->statusCode()));
+            return Health::failedWithDetail(
+                detail: sprintf($template, $statusCode),
+                failure: HealthProbeUnsuccessful::fromStatusCode(statusCode: $statusCode)
+            );
         })->health();
     }
 

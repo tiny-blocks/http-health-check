@@ -48,7 +48,7 @@ never a specific host or connection name.
 The readiness payload never carries the message of an exception, because a driver message can reveal
 hosts, users, and queries ([CWE-209](https://cwe.mitre.org/data/definitions/209.html)). A check that
 fails with an exception reports a fixed neutral detail, and operators receive the original failure
-through a [failure listener](#observing-failures).
+through a [failure listener](#observing-failures). `FailureLogger` is a ready one for any PSR-3 logger.
 
 ## Installation
 
@@ -179,7 +179,7 @@ $checks = HealthChecks::createFromEmpty()
 `HttpHealthCheck` verifies another service by sending a GET request through the `Http` facade of
 [tiny-blocks/http](https://github.com/tiny-blocks/http). Any 2xx status is UP. Any other status is DOWN,
 with a detail that carries only the status code. An upstream that cannot be reached is DOWN with the
-neutral detail.
+neutral detail. Both reach the [failure listener](#observing-failures).
 
 ```php
 <?php
@@ -251,8 +251,12 @@ its own infrastructure failures and reports them with `Health::failed()`. The re
 detail, and the exception reaches only the [failure listener](#observing-failures). An exception that
 escapes from a registered check is reported the same way.
 
-The `detail` of `Health::up()` and `Health::down()` is published as given. Write a fixed text there, never
-the message of an exception.
+When the check can tell more than the neutral detail, use `Health::failedWithDetail()`, which publishes your
+detail and hands the exception over to the listener. `Health::down()` carries no exception, so it never
+notifies the listener.
+
+The `detail` of `Health::up()`, `Health::down()`, and `Health::failedWithDetail()` is published as given.
+Write a fixed text there, never the message of an exception.
 
 ```php
 <?php
@@ -299,7 +303,7 @@ $checks = HealthChecks::createFromEmpty()->withOptional(check: new RedisHealthCh
 
 `RedactedHealthCheck` decorates a check that you cannot change and that writes its own message in the
 detail. An UP outcome loses its detail, and a DOWN outcome carries the neutral one. The name, the
-component, and any exception caught along the way are preserved. The discarded detail is not kept, so in a
+component, and the failure behind a DOWN outcome are preserved. The discarded detail is not kept, so in a
 check of your own prefer `Health::failed()`.
 
 ```php
@@ -317,43 +321,52 @@ $checks = HealthChecks::createFromEmpty()
 
 ### Observing failures
 
-Implement `FailureListener` to receive the exceptions kept out of the response, each one with the measured
+A failure listener receives the exceptions kept out of the response, each one with the measured
 `DependencyHealth` of its dependency. The listener is optional. Without one, the failures are discarded.
+`FailureLogger` is the ready listener, and it writes to any PSR-3 logger.
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-use Psr\Log\LoggerInterface;
-use TinyBlocks\HttpHealthCheck\DependencyHealth;
-use TinyBlocks\HttpHealthCheck\FailureListener;
+use TinyBlocks\HttpHealthCheck\FailureLogger;
 use TinyBlocks\HttpHealthCheck\ReadinessHandler;
 
-final readonly class FailureLogger implements FailureListener
-{
-    public function __construct(private LoggerInterface $logger)
-    {
-    }
-
-    public function dependencyFailed(Throwable $failure, DependencyHealth $dependency): void
-    {
-        $this->logger->error('Health check failed.', [
-            'name'      => $dependency->name,
-            'component' => $dependency->component,
-            'exception' => $failure
-        ]);
-    }
-}
-
+# $checks is the HealthChecks set, and $logger is any Psr\Log\LoggerInterface.
 $handler = ReadinessHandler::from(checks: $checks)
-    ->withFailureListener(listener: new FailureLogger(logger: $logger));
+    ->withFailureListener(listener: FailureLogger::from(logger: $logger));
 ```
 
-The listener runs inside the readiness request, once per failure, after every check has finished. An
-exception it throws goes to the PHP error log and never changes the response, so an outage of your logging
-does not take an instance out of rotation. A dependency that is DOWN without an exception, such as an
-upstream that answered `503`, is visible in the payload and does not notify the listener.
+Each failure is one entry with the message `Health check failed.`, at level `error` for a critical dependency
+and `warning` for an optional one. The class and the message of the failure are also written as text, so the
+entry stays useful when the logger ignores the exception object.
+
+| Context key       | Value                                                            |
+|-------------------|------------------------------------------------------------------|
+| `name`            | The name of the check. Absent when the check has none.           |
+| `component`       | The component of the check, such as `database`.                  |
+| `failure_class`   | The class of the failure.                                        |
+| `failure_message` | The message of the failure, unchanged.                           |
+| `exception`       | The failure itself, under the key that PSR-3 reserves for it.    |
+
+`FailureLogger` does not redact anything. The message of a driver exception may carry host names, user names,
+queries, and URLs with their credentials, and the exception object adds its stack trace and its previous
+exceptions. Send these entries to a log that only operators read.
+
+An upstream that answers `HttpHealthCheck` with a status outside the 2xx range reaches the listener as
+`HealthProbeUnsuccessful`. Its message has the status and nothing from the response or the URL, and
+`statusCode()` returns the status as an integer. A dependency reported with `Health::down()` is visible in the
+payload and does not notify the listener.
+
+To record something else, such as a metric or a redacted message, implement `FailureListener`. Its only
+method, `dependencyFailed()`, receives the `Throwable` and the `DependencyHealth`, which exposes `name`,
+`component`, `critical`, and `durationInMilliseconds`.
+
+The listener runs inside the readiness request, once per failure, after every check has finished, so a
+dependency that stays down is reported again on every probe. An exception the listener throws goes to the PHP
+error log and never changes the response, so an outage of your logging does not take an instance out of
+rotation.
 
 Outside HTTP, deliver the failures of a report with `notify`. There, an exception thrown by the listener
 propagates to you. The failure of a single check is also available through `Health::failure()`.

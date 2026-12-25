@@ -25,7 +25,7 @@ final readonly class HealthReport
     }
 
     /**
-     * Delivers the failures caught by the checks to the listener.
+     * Delivers the failures reported by the checks to the listener.
      *
      * <p>An exception thrown by the listener propagates to the caller.</p>
      *

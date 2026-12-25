@@ -19,7 +19,7 @@ final readonly class DependencyHealth
     }
 
     /**
-     * Delivers the failure caught while checking the dependency to the listener, when there is one.
+     * Delivers the failure that caused the health of the dependency to the listener, when there is one.
      *
      * @param FailureListener $listener The listener receiving the failure.
      */
