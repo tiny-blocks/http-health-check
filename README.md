@@ -5,14 +5,28 @@
 * [Overview](#overview)
 * [Installation](#installation)
 * [How to use](#how-to-use)
-    + [Liveness](#liveness)
-    + [Readiness](#readiness)
-    + [Ready-made checks](#ready-made-checks)
-    + [Timeouts](#timeouts)
-    + [Custom checks](#custom-checks)
-    + [Observing failures](#observing-failures)
-    + [Draining an instance](#draining-an-instance)
-    + [Reporting outside HTTP](#reporting-outside-http)
+    + [Registering](#registering)
+        - [Liveness](#liveness)
+        - [Readiness](#readiness)
+    + [Checking](#checking)
+        - [withCritical and withOptional](#withcritical-and-withoptional)
+        - [DoctrineHealthCheck](#doctrinehealthcheck)
+        - [SsmHealthCheck](#ssmhealthcheck)
+        - [HttpHealthCheck](#httphealthcheck)
+        - [Custom checks](#custom-checks)
+        - [Health](#health)
+        - [RedactedHealthCheck](#redactedhealthcheck)
+    + [Configuring](#configuring)
+        - [Timeouts](#timeouts)
+        - [drainMarker](#drainmarker)
+        - [withFailureListener](#withfailurelistener)
+    + [Logging](#logging)
+        - [Levels](#levels)
+        - [Fields](#fields)
+        - [Sensitive data](#sensitive-data)
+    + [Reporting](#reporting)
+        - [report](#report)
+        - [notify](#notify)
 * [FAQ](#faq)
 * [License](#license)
 * [Contributing](#contributing)
@@ -22,9 +36,8 @@
 Liveness and readiness endpoints for PHP services, as PSR-15 request handlers. An orchestrator or a load balancer
 probes them to decide whether to restart an instance and whether to send traffic to it.
 
-Each dependency of the service is a check, registered as critical or optional. The library ships checks for databases,
-AWS SSM, and HTTP services, and an interface for your own. It does not route requests, so you map the handlers to your
-endpoints.
+Each dependency of the service is a check, critical or optional. The library ships checks for databases, AWS SSM, and
+HTTP services, and an interface for your own. It does not route requests, so you map the handlers to your endpoints.
 
 ## Installation
 
@@ -34,32 +47,7 @@ composer require tiny-blocks/http-health-check
 
 ## How to use
 
-The examples use the messages of `guzzlehttp/psr7`. Any PSR-7 implementation works.
-
-### Liveness
-
-`LivenessHandler` answers `200` while the process can serve a request. It runs no checks.
-
-```php
-<?php
-
-declare(strict_types=1);
-
-use GuzzleHttp\Psr7\ServerRequest;
-use TinyBlocks\HttpHealthCheck\LivenessHandler;
-
-$handler = LivenessHandler::create();
-
-# Route GET /health/live to the handler.
-$response = $handler->handle(new ServerRequest('GET', '/health/live'));
-
-$response->getStatusCode(); # 200
-echo $response->getBody();  # {"status":"UP"}
-```
-
-### Readiness
-
-`ReadinessHandler` runs every registered check and turns the outcome into a status code.
+Register the checks, and give them to `ReadinessHandler`. This example calls the handler directly, as a framework does.
 
 ```php
 <?php
@@ -74,15 +62,38 @@ use TinyBlocks\HttpHealthCheck\ReadinessHandler;
 
 $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
 
-$checks = HealthChecks::createFromEmpty()
-    ->withCritical(check: DoctrineHealthCheck::from(connection: $connection)->withName(name: 'primary'))
-    ->withOptional(check: DoctrineHealthCheck::from(connection: $connection)->withQuery(query: 'SELECT * FROM missing'));
+$checks = HealthChecks::createFromEmpty()->withCritical(check: DoctrineHealthCheck::from(connection: $connection));
 
-# Route GET /health/ready to the handler.
 $response = ReadinessHandler::from(checks: $checks)->handle(new ServerRequest('GET', '/health/ready'));
 
-echo $response->getStatusCode(); # 200, because only an optional check is down.
+echo $response->getStatusCode(); # 200
+echo $response->getBody();
+# {"checks":[{"status":"UP","critical":true,"component":"database","duration_in_milliseconds":4.2}],"status":"HEALTHY"}
 ```
+
+The examples use the messages of `guzzlehttp/psr7`. Any PSR-7 implementation works. The short examples below use the
+same imports and variables, and the other classes they name are in the same namespace, `TinyBlocks\HttpHealthCheck`.
+
+### Registering
+
+Map each handler to an endpoint of your framework. Both answer with `Cache-Control: no-store`, so no cache answers in
+their place.
+
+#### Liveness
+
+`LivenessHandler` answers `200` while the process can serve a request. It runs no checks. Use it to decide whether the
+process should be restarted.
+
+```php
+$response = LivenessHandler::create()->handle(new ServerRequest('GET', '/health/live'));
+$response->getStatusCode(); # 200
+echo $response->getBody();  # {"status":"UP"}
+```
+
+#### Readiness
+
+`ReadinessHandler` runs every check and turns the outcome into a status code. Use it to decide whether the instance
+receives traffic.
 
 | Readiness     | When                                             | HTTP status |
 |---------------|--------------------------------------------------|-------------|
@@ -90,7 +101,7 @@ echo $response->getStatusCode(); # 200, because only an optional check is down.
 | `DEGRADED`    | Only optional checks are down.                   | `200`       |
 | `UNAVAILABLE` | A critical check is down, or the service drains. | `503`       |
 
-The body of the example. `name` and `detail` appear only when the check has them.
+The body has one entry for each check. `name` and `detail` appear only when the check has them.
 
 ```json
 {
@@ -100,29 +111,50 @@ The body of the example. `name` and `detail` appear only when the check has them
             "detail": "The dependency did not answer its health probe.",
             "status": "DOWN",
             "critical": false,
-            "component": "database",
-            "duration_in_milliseconds": 0.4
+            "component": "ssm",
+            "duration_in_milliseconds": 12.5
         }
     ],
     "status": "DEGRADED"
 }
 ```
 
-The message of an exception never reaches the body, because it can reveal hosts, users, and queries. Read it with a
-[failure listener](#observing-failures). Automate on `status`, since `detail` is a text for people.
+The message of an exception never reaches the body, because it can reveal hosts, users, and queries. Read it in the
+[logs](#logging). Automate on `status`, since `detail` is a text for people.
 
-`HealthChecks` is immutable, so keep the instance that `withCritical` and `withOptional` return. Both handlers answer
-with `Cache-Control: no-store`.
+### Checking
 
-### Ready-made checks
+`HealthChecks` holds the checks, starting from `createFromEmpty()`. The checks of the library use a client that you
+create, so they wait for as long as it does. Give it short [timeouts](#timeouts).
 
-| Check                 | UP when                                    | Component      | Package to install |
-|-----------------------|--------------------------------------------|----------------|--------------------|
-| `DoctrineHealthCheck` | A query runs. Replace it with `withQuery`. | `database`     | `doctrine/dbal`    |
-| `SsmHealthCheck`      | AWS SSM answers `DescribeParameters`.      | `ssm`          | `aws/aws-sdk-php`  |
-| `HttpHealthCheck`     | A GET request is answered with a 2xx.      | The one given. | Any PSR-18 client. |
+#### withCritical and withOptional
 
-All of them have `withName`, which tells apart checks of the same component.
+Register a check. When a critical one is down, the instance leaves the rotation. When an optional one is down, it stays,
+as `DEGRADED`. See the [FAQ](#faq) to choose.
+
+```php
+$broken = DoctrineHealthCheck::from(connection: $connection)->withQuery(query: 'SELECT * FROM missing');
+$checks->withOptional(check: $broken)->report()->readiness(); # Readiness::DEGRADED
+$checks->withCritical(check: $broken)->report()->readiness(); # Readiness::UNAVAILABLE
+```
+
+`HealthChecks` is immutable, so keep the instance that they return.
+
+#### DoctrineHealthCheck
+
+Is up when a query runs. It needs `doctrine/dbal`, and works on any database that the package supports. `withQuery`
+replaces the default query, which selects a constant. `withName` tells apart the databases of one service.
+
+```php
+$primary = DoctrineHealthCheck::from(connection: $connection)->withName(name: 'primary');
+$primary->withQuery(query: 'SELECT sqlite_version()')->check()->isUp(); # true
+```
+
+The component is `database`.
+
+#### SsmHealthCheck
+
+Is up when AWS SSM answers `DescribeParameters`, so the credentials need that permission. It needs `aws/aws-sdk-php`.
 
 ```php
 <?php
@@ -130,31 +162,38 @@ All of them have `withName`, which tells apart checks of the same component.
 declare(strict_types=1);
 
 use Aws\Ssm\SsmClient;
-use Doctrine\DBAL\DriverManager;
-use GuzzleHttp\Client;
-use GuzzleHttp\Psr7\HttpFactory;
-use TinyBlocks\Http\Client\Transports\NetworkTransport;
-use TinyBlocks\Http\Http;
-use TinyBlocks\HttpHealthCheck\DoctrineHealthCheck;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
-use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
 use TinyBlocks\HttpHealthCheck\SsmHealthCheck;
 
-$connection = DriverManager::getConnection([
-    'host'          => 'localhost',
-    'user'          => 'user',
-    'dbname'        => 'app',
-    'driver'        => 'pdo_mysql',
-    'password'      => 'pass',
-    'driverOptions' => [PDO::ATTR_TIMEOUT => 2]
-]);
-
-$ssm = new SsmClient([
+$client = new SsmClient([
     'http'    => ['timeout' => 1, 'connect_timeout' => 0.5],
     'region'  => 'us-east-1',
     'retries' => 0,
     'version' => 'latest'
 ]);
+
+$checks = HealthChecks::createFromEmpty()
+    ->withOptional(check: SsmHealthCheck::from(client: $client)->withName(name: 'parameters'));
+```
+
+The component is `ssm`.
+
+#### HttpHealthCheck
+
+Is up when another service answers a GET request with a 2xx. It uses the `Http` client of
+[tiny-blocks/http](https://github.com/tiny-blocks/http), which is installed with this library, over any PSR-18 client.
+
+```php
+<?php
+
+declare(strict_types=1);
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\HttpFactory;
+use TinyBlocks\Http\Client\Transports\NetworkTransport;
+use TinyBlocks\Http\Http;
+use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
 
 $payment = Http::with(
     baseUrl: 'https://payment.example.com',
@@ -165,28 +204,17 @@ $payment = Http::with(
 );
 
 $checks = HealthChecks::createFromEmpty()
-    ->withCritical(check: DoctrineHealthCheck::from(connection: $connection))
-    ->withOptional(check: SsmHealthCheck::from(client: $ssm)->withName(name: 'parameters'))
     ->withOptional(check: HttpHealthCheck::from(http: $payment, path: '/health/live', component: 'payment'));
 ```
 
-Register as critical only what the service cannot answer any request without, usually its own database. Register another
-service as optional and probe its liveness endpoint. When it is critical, its outage takes every instance of your
-service out of rotation, and then the services that call yours.
+The component is the one you give, and `withName` is available. Any other status is down, and the detail has only that
+status. Probe the liveness endpoint of the other service, not its readiness, so that an outage behind it does not reach
+you.
 
-### Timeouts
+#### Custom checks
 
-The library sets no timeout. Each check waits for as long as its client does, and the checks run one after the other,
-so the response takes the sum of their times. Give the checks clients of their own with short timeouts, as in the
-example above, and keep the sum below the timeout of the probe. In Kubernetes it is 1 second by default.
-
-* **AWS SDK.** It has no timeout by default and repeats a request that timed out, so set `retries` to `0` too.
-* **Doctrine.** `PDO::ATTR_TIMEOUT` limits the connection, not the query. Limit the query in the database.
-
-### Custom checks
-
-Implement `HealthCheck` for any other dependency. `component()` is a generic category, `name()` is the optional
-discriminator, and neither may reveal a host.
+Implement `HealthCheck` for any other dependency. `component()` is a generic category, and `name()` tells apart checks
+of the same component, or is `null`. Neither may reveal a host.
 
 ```php
 <?php
@@ -230,111 +258,151 @@ $checks = HealthChecks::createFromEmpty()->withCritical(check: new DirectoryHeal
 echo $checks->report()->readiness()->value; # UNAVAILABLE
 ```
 
-| Outcome                    | Status | Published detail        | Reaches the listener |
-|----------------------------|--------|-------------------------|----------------------|
-| `Health::up`               | UP     | The one given, or none. | No                   |
-| `Health::down`             | DOWN   | The one given, or none. | No                   |
-| `Health::failed`           | DOWN   | A fixed neutral text.   | Yes                  |
-| `Health::failedWithDetail` | DOWN   | The one given.          | Yes                  |
+#### Health
 
-A detail is published as given, so write a fixed text and never the message of an exception. An exception that escapes
-from `check()` is handled as `Health::failed`.
+It is the outcome of a check.
 
-A `Health` answers `isUp()`, `isDown()`, and `failure()`, the exception behind a DOWN outcome or `null`.
-
-When a check that you cannot change writes unsafe details, register `RedactedHealthCheck::from(check: $check)` in its
-place. UP loses the detail, and DOWN carries the neutral one.
-
-### Observing failures
-
-Without a listener the exceptions are discarded. `FailureLogger` writes each one to a PSR-3 logger, as `error` for a
-critical dependency and `warning` for an optional one.
+| Outcome                               | Status | Published detail        | Reaches the listener |
+|---------------------------------------|--------|-------------------------|----------------------|
+| `up(detail:)`                         | UP     | The one given, or none. | No                   |
+| `down(detail:)`                       | DOWN   | The one given, or none. | No                   |
+| `failed(failure:)`                    | DOWN   | A fixed neutral text.   | Yes                  |
+| `failedWithDetail(detail:, failure:)` | DOWN   | The one given.          | Yes                  |
 
 ```php
-<?php
-
-declare(strict_types=1);
-
-use Psr\Log\NullLogger;
-use TinyBlocks\HttpHealthCheck\FailureLogger;
-use TinyBlocks\HttpHealthCheck\HealthChecks;
-use TinyBlocks\HttpHealthCheck\ReadinessHandler;
-
-# Replace NullLogger with the logger of your application.
-$handler = ReadinessHandler::from(checks: HealthChecks::createFromEmpty())
-    ->withFailureListener(listener: FailureLogger::from(logger: new NullLogger()));
+$health = Health::failedWithDetail(detail: 'The disk is full.', failure: new RuntimeException('/dev/sda1 at 100%'));
+$health->isDown();                # true
+$health->failure()->getMessage(); # /dev/sda1 at 100%
 ```
 
-The entry has the message `Health check failed.` and this context.
+**A detail is published as given**, so write a fixed text and never the message of an exception. An exception that
+escapes from `check()` is handled as `failed`.
 
-| Key               | Value                                       |
-|-------------------|---------------------------------------------|
-| `name`            | Name of the check, absent when it has none. |
-| `component`       | Component of the check.                     |
-| `failure_class`   | Class of the exception.                     |
-| `failure_message` | Message of the exception, unchanged.        |
-| `exception`       | The exception.                              |
+#### RedactedHealthCheck
 
-`FailureLogger` redacts nothing. The message of a driver may carry hosts, users, queries, and credentials in URLs, so
-send these entries to a log that only operators read.
-
-A status outside 2xx reaches the listener of `HttpHealthCheck` as `HealthProbeUnsuccessful`, whose `statusCode()`
-returns the status. To record something else, such as a metric, implement `FailureListener`. Its method
-`dependencyFailed` receives the exception and a `DependencyHealth` with `name`, `health`, `critical`, `component`, and
-`durationInMilliseconds`.
-
-The listener is called on every probe while the dependency is down. An exception it throws goes to the PHP error log
-and does not change the response.
-
-### Draining an instance
-
-While the file of a `DrainMarker` exists, readiness answers `503` with `{"status":"UNAVAILABLE"}` and runs no check.
-Create the file before you stop the process, so traffic leaves the instance first.
+Decorates a check that you cannot change and that writes unsafe details. UP loses its detail, and DOWN has the neutral
+one. The name, the component, and the exception stay.
 
 ```php
-<?php
+$checks = HealthChecks::createFromEmpty()->withCritical(check: RedactedHealthCheck::from(check: $thirdParty));
+```
 
-declare(strict_types=1);
+### Configuring
 
-use GuzzleHttp\Psr7\ServerRequest;
-use TinyBlocks\HttpHealthCheck\DrainMarker;
-use TinyBlocks\HttpHealthCheck\HealthChecks;
-use TinyBlocks\HttpHealthCheck\ReadinessHandler;
+#### Timeouts
 
+The library sets no timeout, and the checks run one after the other, so the response takes the sum of their times. An
+optional check that hangs delays it as much as a critical one. Give the checks clients of their own with short timeouts,
+and keep the sum below the timeout of the probe, which is 1 second by default in Kubernetes.
+
+| Check                 | Set in the client                                                        |
+|-----------------------|--------------------------------------------------------------------------|
+| `DoctrineHealthCheck` | `'driverOptions' => [PDO::ATTR_TIMEOUT => 1]`, for a PDO driver.         |
+| `SsmHealthCheck`      | `'http' => ['timeout' => 1, 'connect_timeout' => 0.5]`, `'retries' => 0` |
+| `HttpHealthCheck`     | `['timeout' => 1, 'connect_timeout' => 0.5]`, for Guzzle.                |
+
+* **Doctrine.** The option limits the connection, not the query. Limit the query in the database, for example with
+  `statement_timeout` in PostgreSQL.
+* **AWS SDK.** It has no timeout by default, and repeats a request that timed out. Credentials that come from the
+  metadata service of AWS have a timeout of their own, `AWS_METADATA_SERVICE_TIMEOUT`.
+
+#### drainMarker
+
+Watches a file. While it exists, readiness answers `503` with `{"status":"UNAVAILABLE"}` and runs no check. Create the
+file before you stop the process, so that traffic leaves the instance first.
+
+```php
 touch('/tmp/app-draining');
-
-$handler = ReadinessHandler::from(
-    checks: HealthChecks::createFromEmpty(),
-    drainMarker: DrainMarker::from(path: '/tmp/app-draining')
-);
-
-echo $handler->handle(new ServerRequest('GET', '/health/ready'))->getStatusCode(); # 503
+$handler = ReadinessHandler::from(checks: $checks, drainMarker: DrainMarker::from(path: '/tmp/app-draining'));
+$handler->handle(new ServerRequest('GET', '/health/ready'))->getStatusCode(); # 503
 ```
 
 `DrainMarker::default()` watches `/tmp/draining`, and `isDraining()` tells whether the file exists.
 
-### Reporting outside HTTP
+#### withFailureListener
 
-`HealthChecks::report()` runs the checks without a request, in a console command for example.
+Sets who receives the exceptions that the body does not show. **Without it, they are discarded.** The library ships
+`FailureLogger`, which [logs](#logging) them.
+
+```php
+$handler = ReadinessHandler::from(checks: $checks)->withFailureListener(listener: FailureLogger::from(logger: $logger));
+```
+
+The listener is called after the checks, on every probe while the dependency is down. An exception it throws goes to the
+PHP error log and does not change the response.
+
+To record something else, such as a metric, implement `FailureListener`:
 
 ```php
 <?php
 
 declare(strict_types=1);
 
-use Psr\Log\NullLogger;
-use TinyBlocks\HttpHealthCheck\FailureLogger;
-use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\DependencyHealth;
+use TinyBlocks\HttpHealthCheck\FailureListener;
 
+final class FailureCounter implements FailureListener
+{
+    public array $failures = [];
+
+    public function dependencyFailed(Throwable $failure, DependencyHealth $dependency): void
+    {
+        $this->failures[$dependency->component] = ($this->failures[$dependency->component] ?? 0) + 1;
+    }
+}
+```
+
+A `DependencyHealth` has `name`, `health`, `critical`, `component`, and `durationInMilliseconds`. A status outside 2xx in
+`HttpHealthCheck` arrives as `TinyBlocks\HttpHealthCheck\Exceptions\HealthProbeUnsuccessful`, whose `statusCode()`
+returns the status.
+
+### Logging
+
+`FailureLogger` writes each exception to a PSR-3 logger, as one entry with the message `Health check failed.`
+
+#### Levels
+
+| Check    | Level     |
+|----------|-----------|
+| Critical | `error`   |
+| Optional | `warning` |
+
+#### Fields
+
+| Field             | Value                                           |
+|-------------------|-------------------------------------------------|
+| `name`            | The name of the check. Absent when it has none. |
+| `component`       | The component of the check.                     |
+| `failure_class`   | The class of the exception.                     |
+| `failure_message` | The message of the exception.                   |
+| `exception`       | The exception.                                  |
+
+#### Sensitive data
+
+**The exception is logged as it is.** The message of a driver may have hosts, users, queries, and credentials in URLs,
+so send these entries to a log that only operators read.
+
+### Reporting
+
+#### report
+
+Runs the checks without a request, in a console command for example, and returns a `HealthReport`.
+
+```php
 $report = HealthChecks::createFromEmpty()->report();
+$report->toArray();                # ['checks' => [], 'status' => 'HEALTHY']
+$report->readiness()->isHealthy(); # true
+```
 
-$report->toArray();                    # ['checks' => [], 'status' => 'HEALTHY']
-$report->readiness()->isHealthy();     # true
-$report->readiness()->isDegraded();    # false
-$report->readiness()->isUnavailable(); # false
+`readiness()` returns a `Readiness`, which also has `isDegraded` and `isUnavailable`.
 
-# Here an exception thrown by the listener propagates to you.
-$report->notify(listener: FailureLogger::from(logger: new NullLogger()));
+#### notify
+
+Delivers the exceptions of a report to a [listener](#withfailurelistener). Here, an exception that the listener throws
+reaches you.
+
+```php
+$checks->report()->notify(listener: FailureLogger::from(logger: $logger));
 ```
 
 ## FAQ
@@ -343,6 +411,12 @@ $report->notify(listener: FailureLogger::from(logger: new NullLogger()));
 
 No. A failing liveness probe restarts the process, and a restart does not repair a database. Dependencies belong to the
 readiness endpoint.
+
+### 02. Should a dependency be critical or optional?
+
+Critical only when the service cannot answer any request without it, which is usually the case of its own database.
+Register another service as optional. When it is critical, its outage takes every instance of your service out of the
+rotation, and then the services that call yours.
 
 ## License
 
