@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
 use GuzzleHttp\Psr7\ServerRequest;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use TinyBlocks\Http\Client\Response;
@@ -82,6 +83,40 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports a degraded readiness */
         self::assertStringContainsString('"status":"DEGRADED"', (string) $response->getBody());
+    }
+
+    public function testHandleWhenDrainingThenResponseIsNeverStored(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And an existing drain marker file */
+        $this->markerFile = (string) tempnam(sys_get_temp_dir(), 'drain');
+
+        /** @And a draining readiness handler */
+        $handler = ReadinessHandler::from(
+            checks: HealthChecks::createFromEmpty(),
+            drainMarker: DrainMarker::from(path: $this->markerFile)
+        );
+
+        /** @When handling the request */
+        $response = $handler->handle($request);
+
+        /** @Then no cache may keep the answer */
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+    }
+
+    #[DataProvider('healthChecksDataProvider')]
+    public function testHandleWhenChecksRunThenResponseIsNeverStored(HealthChecks $checks): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @When handling the request */
+        $response = ReadinessHandler::from(checks: $checks)->handle($request);
+
+        /** @Then no cache may keep the answer */
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
     }
 
     public function testHandleWhenListenerThrowsThenResponseIsUnchanged(): void
@@ -300,5 +335,25 @@ final class ReadinessHandlerTest extends TestCase
             '"failure_message":"Health probe returned a non-success status: 503."',
             (string) json_encode($logger->entries()->first())
         );
+    }
+
+    /**
+     * @return array<string, array<string, HealthChecks>>
+     */
+    public static function healthChecksDataProvider(): array
+    {
+        $checks = HealthChecks::createFromEmpty();
+
+        return [
+            'Healthy'     => [
+                'checks' => $checks->withCritical(check: HealthCheckFake::withHealth(health: Health::up()))
+            ],
+            'Degraded'    => [
+                'checks' => $checks->withOptional(check: HealthCheckFake::withHealth(health: Health::down()))
+            ],
+            'Unavailable' => [
+                'checks' => $checks->withCritical(check: HealthCheckFake::withHealth(health: Health::down()))
+            ]
+        ];
     }
 }

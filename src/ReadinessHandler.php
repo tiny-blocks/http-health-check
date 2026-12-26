@@ -7,12 +7,18 @@ namespace TinyBlocks\HttpHealthCheck;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
-use TinyBlocks\Http\Server\Response;
+use TinyBlocks\Http\Code;
 use TinyBlocks\HttpHealthCheck\Internal\ContainedFailureListener;
+use TinyBlocks\HttpHealthCheck\Internal\HealthResponse;
 use TinyBlocks\HttpHealthCheck\Internal\IgnoringFailureListener;
 
 /**
  * PSR-15 handler for the readiness endpoint. Runs the configured health checks, honoring an optional drain marker.
+ *
+ * <p>The checks run one after the other, so the response takes the sum of their times. Give the client behind each
+ * check a short timeout, and keep the sum below the timeout of the probe.</p>
+ *
+ * <p>Every response carries <code>Cache-Control: no-store</code>, so no cache answers with an old readiness.</p>
  */
 final readonly class ReadinessHandler implements RequestHandlerInterface
 {
@@ -42,17 +48,20 @@ final readonly class ReadinessHandler implements RequestHandlerInterface
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
         if (!is_null($this->drainMarker) && $this->drainMarker->isDraining()) {
-            return Response::serviceUnavailable(body: ['status' => Readiness::UNAVAILABLE->value]);
+            return HealthResponse::from(
+                body: ['status' => Readiness::UNAVAILABLE->value],
+                code: Code::SERVICE_UNAVAILABLE
+            );
         }
 
         $report = $this->checks->report();
         $report->notify(listener: $this->listener);
 
         if ($report->readiness()->isUnavailable()) {
-            return Response::serviceUnavailable(body: $report->toArray());
+            return HealthResponse::from(body: $report->toArray(), code: Code::SERVICE_UNAVAILABLE);
         }
 
-        return Response::ok(body: $report->toArray());
+        return HealthResponse::from(body: $report->toArray(), code: Code::OK);
     }
 
     /**

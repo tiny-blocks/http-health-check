@@ -9,6 +9,9 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 
 /**
  * {@see HealthCheck} that verifies AWS SSM availability through a lightweight describe call.
+ *
+ * <p>Configure the client with a short timeout and without retries, because the check waits for as long as the
+ * client does. By default the AWS SDK sets no timeout and repeats a request that timed out.</p>
  */
 final readonly class SsmHealthCheck implements HealthCheck
 {
@@ -19,7 +22,7 @@ final readonly class SsmHealthCheck implements HealthCheck
     /**
      * Creates an SsmHealthCheck probing the given SSM client.
      *
-     * @param SsmClient $client The SSM client used to check availability.
+     * @param SsmClient $client The SSM client used to check availability, configured with a short timeout.
      * @return SsmHealthCheck The check.
      */
     public static function from(SsmClient $client): SsmHealthCheck

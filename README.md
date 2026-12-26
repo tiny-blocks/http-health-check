@@ -7,6 +7,7 @@
 * [How to use](#how-to-use)
     + [Liveness handler](#liveness-handler)
     + [Readiness handler](#readiness-handler)
+    + [Timeouts](#timeouts)
     + [Database checks with Doctrine](#database-checks-with-doctrine)
     + [AWS SSM checks](#aws-ssm-checks)
     + [HTTP upstream checks](#http-upstream-checks)
@@ -63,6 +64,9 @@ composer require tiny-blocks/http-health-check
 The liveness endpoint answers `200` as long as the process can serve the request. It runs no checks
 and exists to tell an orchestrator whether the process should be restarted.
 
+Every response of both handlers carries `Cache-Control: no-store`, so a proxy or a CDN in front of the endpoint
+never answers with an old outcome.
+
 ```php
 <?php
 
@@ -96,14 +100,21 @@ use TinyBlocks\HttpHealthCheck\HealthChecks;
 use TinyBlocks\HttpHealthCheck\ReadinessHandler;
 use TinyBlocks\HttpHealthCheck\SsmHealthCheck;
 
+# The checks wait for as long as their clients do, so each client has a short timeout.
 $connection = DriverManager::getConnection([
-    'host'     => 'localhost',
-    'user'     => 'user',
-    'dbname'   => 'app',
-    'driver'   => 'pdo_pgsql',
-    'password' => 'pass'
+    'host'          => 'localhost',
+    'user'          => 'user',
+    'dbname'        => 'app',
+    'driver'        => 'pdo_pgsql',
+    'password'      => 'pass',
+    'driverOptions' => [PDO::ATTR_TIMEOUT => 2]
 ]);
-$client = new SsmClient(['region' => 'us-east-1', 'version' => 'latest']);
+$client = new SsmClient([
+    'http'    => ['timeout' => 1, 'connect_timeout' => 0.5],
+    'region'  => 'us-east-1',
+    'retries' => 0,
+    'version' => 'latest'
+]);
 
 # A failing critical check makes the service UNAVAILABLE (503).
 # A failing optional check only marks the service DEGRADED (still 200).
@@ -119,6 +130,24 @@ $response = $handler->handle($request);
 
 `HealthChecks` is immutable. Every `withCritical` and `withOptional` returns a new set, so the
 original is never mutated.
+
+### Timeouts
+
+Checks run one after the other, so the readiness response takes the sum of their times. An optional check that
+hangs holds the response as long as a critical one does. The library sets no timeout, because it belongs to the
+client you hand over. Give the checks clients of their own with short timeouts, and keep the sum below the timeout
+of the probe that calls your readiness endpoint, which is 1 second by default in Kubernetes.
+
+| Check                 | Configuration in the examples                                            | Longest wait                |
+|-----------------------|--------------------------------------------------------------------------|-----------------------------|
+| `SsmHealthCheck`      | `'http' => ['timeout' => 1, 'connect_timeout' => 0.5]`, `'retries' => 0` | About 1 second.             |
+| `HttpHealthCheck`     | `['timeout' => 1, 'connect_timeout' => 0.5]`                             | About 1 second.             |
+| `DoctrineHealthCheck` | `'driverOptions' => [PDO::ATTR_TIMEOUT => 2]`                            | About 2 seconds to connect. |
+
+* **AWS SDK.** By default it sets no timeout and repeats a request that timed out, so set `retries` to `0` as well.
+  Credentials read from the metadata service of AWS have a timeout of their own, `AWS_METADATA_SERVICE_TIMEOUT`.
+* **Doctrine.** The option limits the connection, not the query. Limit the query in the database, for example with
+  `statement_timeout` in PostgreSQL.
 
 ### Database checks with Doctrine
 
@@ -138,11 +167,12 @@ use TinyBlocks\HttpHealthCheck\HealthChecks;
 
 # doctrine/dbal is only required when you use DoctrineHealthCheck.
 $connection = DriverManager::getConnection([
-    'host'     => 'localhost',
-    'user'     => 'user',
-    'dbname'   => 'app',
-    'driver'   => 'pdo_pgsql',
-    'password' => 'pass'
+    'host'          => 'localhost',
+    'user'          => 'user',
+    'dbname'        => 'app',
+    'driver'        => 'pdo_pgsql',
+    'password'      => 'pass',
+    'driverOptions' => [PDO::ATTR_TIMEOUT => 2]
 ]);
 
 $checks = HealthChecks::createFromEmpty()
@@ -168,7 +198,13 @@ use TinyBlocks\HttpHealthCheck\HealthChecks;
 use TinyBlocks\HttpHealthCheck\SsmHealthCheck;
 
 # aws/aws-sdk-php is only required when you use SsmHealthCheck.
-$client = new SsmClient(['region' => 'us-east-1', 'version' => 'latest']);
+# Without the timeouts the check can wait forever, and each retry waits again.
+$client = new SsmClient([
+    'http'    => ['timeout' => 1, 'connect_timeout' => 0.5],
+    'region'  => 'us-east-1',
+    'retries' => 0,
+    'version' => 'latest'
+]);
 
 $checks = HealthChecks::createFromEmpty()
     ->withOptional(check: SsmHealthCheck::from(client: $client)->withName(name: 'parameters'));
@@ -211,9 +247,8 @@ $checks = HealthChecks::createFromEmpty()
 
 Two choices keep one failing service from spreading to its callers:
 
-* **Use a short timeout.** Checks run one after the other, so their timeouts add up. The sum must stay
-  below the timeout of the probe that calls your readiness endpoint. PSR-18 does not standardize
-  timeouts, so configure them on the client.
+* **Use a short timeout.** PSR-18 does not standardize timeouts, so configure them on the client, and count them
+  in the [sum of all checks](#timeouts).
 * **Register the upstream as optional.** A critical upstream takes every instance of your service out of
   rotation when it goes down, and the services that call yours follow. Optional reports `DEGRADED` and
   keeps serving. For the same reason, probe the liveness endpoint of the upstream, not its readiness.

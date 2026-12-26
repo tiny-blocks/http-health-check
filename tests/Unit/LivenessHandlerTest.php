@@ -10,6 +10,18 @@ use TinyBlocks\HttpHealthCheck\LivenessHandler;
 
 final class LivenessHandlerTest extends TestCase
 {
+    public function testHandleThenResponseIsNeverStored(): void
+    {
+        /** @Given a server request to the liveness endpoint */
+        $request = new ServerRequest(uri: '/health/live', method: 'GET');
+
+        /** @When handling the request */
+        $response = LivenessHandler::create()->handle($request);
+
+        /** @Then no cache may keep the answer */
+        self::assertSame('no-store', $response->getHeaderLine('Cache-Control'));
+    }
+
     public function testHandleThenRespondsOkWithUpStatus(): void
     {
         /** @Given a server request to the liveness endpoint */
