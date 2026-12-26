@@ -13,6 +13,8 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
  * <p>The default probe is the platform's own dummy select, resolved from the connection, so the
  * check works on any DBAL platform without assuming a specific database. A custom probe query can
  * be supplied with {@see withQuery()}.</p>
+ *
+ * <p>Configure the connection with a short timeout, because the check waits for as long as the driver does.</p>
  */
 final readonly class DoctrineHealthCheck implements HealthCheck
 {
@@ -23,7 +25,7 @@ final readonly class DoctrineHealthCheck implements HealthCheck
     /**
      * Creates a DoctrineHealthCheck probing the given connection with the platform default select.
      *
-     * @param Connection $connection The DBAL connection used to check the database.
+     * @param Connection $connection The DBAL connection used to check the database, configured with a short timeout.
      * @return DoctrineHealthCheck The check.
      */
     public static function from(Connection $connection): DoctrineHealthCheck
