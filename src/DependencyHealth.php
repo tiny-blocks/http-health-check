@@ -28,7 +28,7 @@ final readonly class DependencyHealth
         $failure = $this->health->failure();
 
         if (!is_null($failure)) {
-            $listener->dependencyFailed(failure: $failure, dependency: $this);
+            $listener->dependencyFailed($failure, $this);
         }
     }
 

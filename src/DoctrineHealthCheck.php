@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace TinyBlocks\HttpHealthCheck;
 
 use Doctrine\DBAL\Connection;
-use TinyBlocks\HttpHealthCheck\Internal\Attempt;
+use TinyBlocks\HttpHealthCheck\Internal\DatabaseProbe;
 
 /**
  * {@see HealthCheck} that verifies database availability through a Doctrine DBAL connection.
@@ -14,7 +14,17 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
  * check works on any DBAL platform without assuming a specific database. A custom probe query can
  * be supplied with {@see withQuery()}.</p>
  *
- * <p>Configure the connection with a short timeout, because the check waits for as long as the driver does.</p>
+ * <p>A connection that was open before the probe and lost its session is closed, and the probe runs once more on a
+ * new one, so that probe can take twice the limit of time. This never happens inside a transaction, nor when the
+ * session answers and only the query fails.</p>
+ *
+ * <p>Give the check a connection of its own with a short limit of time, because it waits for as long as the driver
+ * does. <code>PDO::ATTR_TIMEOUT</code> is enough to open a connection in PostgreSQL. In MySQL it limits only the TCP
+ * connect, and a server that accepts and stays silent holds the check, unless the <code>mysqli</code> driver is used
+ * with <code>MYSQLI_OPT_READ_TIMEOUT</code>.</p>
+ *
+ * <p>It checks one connection. With <code>PrimaryReadReplicaConnection</code> that is a replica, so give the primary
+ * a connection of its own and a second check, told apart with {@see withName()}.</p>
  */
 final readonly class DoctrineHealthCheck implements HealthCheck
 {
@@ -40,12 +50,7 @@ final readonly class DoctrineHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        return Attempt::of(probe: function (): Health {
-            $query = ($this->query ?? $this->connection->getDatabasePlatform()->getDummySelectSQL());
-            $this->connection->executeQuery($query);
-
-            return Health::up();
-        })->health();
+        return DatabaseProbe::from(query: $this->query, connection: $this->connection)->health();
     }
 
     /**

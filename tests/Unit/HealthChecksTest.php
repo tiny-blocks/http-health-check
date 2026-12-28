@@ -4,9 +4,14 @@ declare(strict_types=1);
 
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
+use Generator;
 use PHPUnit\Framework\TestCase;
+use TinyBlocks\Http\Client\Transports\InMemoryTransport;
+use TinyBlocks\Http\Http;
+use TinyBlocks\HttpHealthCheck\Dependency;
 use TinyBlocks\HttpHealthCheck\Health;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
+use TinyBlocks\HttpHealthCheck\HttpHealthCheck;
 use TinyBlocks\HttpHealthCheck\Readiness;
 
 final class HealthChecksTest extends TestCase
@@ -21,6 +26,25 @@ final class HealthChecksTest extends TestCase
 
         /** @Then the readiness is healthy */
         self::assertSame(Readiness::HEALTHY, $readiness);
+    }
+
+    public function testToJsonWhenClientHoldsCredentialsThenOmitsThem(): void
+    {
+        /** @Given an upstream service reached with credentials */
+        $http = Http::with(
+            baseUrl: 'https://root:secret@payment.example.com',
+            transport: InMemoryTransport::with(responses: [])
+        );
+
+        /** @And a set registering a check over it */
+        $checks = HealthChecks::createFromEmpty()
+            ->withCritical(check: HttpHealthCheck::from(http: $http, path: '/health/live', component: 'payment'));
+
+        /** @When serializing the set */
+        $json = $checks->toJson();
+
+        /** @Then only the criticality describes the check */
+        self::assertSame('[true]', $json);
     }
 
     public function testWithCriticalWhenRegisteringThenNewSetHasOneCheck(): void
@@ -82,6 +106,29 @@ final class HealthChecksTest extends TestCase
 
         /** @Then the readiness is degraded */
         self::assertSame(Readiness::DEGRADED, $readiness);
+    }
+
+    public function testReportWhenTwoChecksShareAKeyThenReadinessIsUnavailable(): void
+    {
+        /** @Given a failing critical dependency */
+        $critical = Dependency::critical(check: HealthCheckFake::withHealth(health: Health::down()));
+
+        /** @And a healthy optional dependency */
+        $optional = Dependency::optional(check: HealthCheckFake::withHealth(health: Health::up()));
+
+        /** @And a set that registers both under the same key */
+        $checks = HealthChecks::createLazyFromClosure(
+            factory: static function () use ($critical, $optional): Generator {
+                yield from [$critical];
+                yield from [$optional];
+            }
+        );
+
+        /** @When reporting the aggregate health */
+        $readiness = $checks->report()->readiness();
+
+        /** @Then the critical failure counts */
+        self::assertSame(Readiness::UNAVAILABLE, $readiness);
     }
 
     public function testReportWhenCriticalCheckIsDownThenReadinessIsUnavailable(): void

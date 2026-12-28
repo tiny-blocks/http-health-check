@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
+use ArrayIterator;
+use Generator;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use TinyBlocks\HttpHealthCheck\ClosureHealthCheck;
+use TinyBlocks\HttpHealthCheck\Dependency;
 use TinyBlocks\HttpHealthCheck\DependencyHealth;
 use TinyBlocks\HttpHealthCheck\DependencyHealths;
 use TinyBlocks\HttpHealthCheck\Health;
@@ -62,6 +66,54 @@ final class HealthReportTest extends TestCase
         ], $result);
     }
 
+    public function testToArrayWhenResultsHaveKeysThenChecksIsAList(): void
+    {
+        /** @Given a healthy critical dependency result */
+        $first = new DependencyHealth(
+            name: null,
+            health: Health::up(),
+            critical: true,
+            component: 'database',
+            durationInMilliseconds: 5.0
+        );
+
+        /** @And a healthy optional dependency result */
+        $second = new DependencyHealth(
+            name: null,
+            health: Health::up(),
+            critical: false,
+            component: 'cache',
+            durationInMilliseconds: 2.5
+        );
+
+        /** @And a report built from both results, each with a key */
+        $report = HealthReport::from(
+            dependencies: DependencyHealths::createFrom(elements: ['primary' => $first, 'sessions' => $second])
+        );
+
+        /** @When converting the report to an array */
+        $result = $report->toArray();
+
+        /** @Then the keys are not in the per-check results */
+        self::assertSame([
+            'checks' => [
+                [
+                    'status'                   => 'UP',
+                    'critical'                 => true,
+                    'component'                => 'database',
+                    'duration_in_milliseconds' => 5.0
+                ],
+                [
+                    'status'                   => 'UP',
+                    'critical'                 => false,
+                    'component'                => 'cache',
+                    'duration_in_milliseconds' => 2.5
+                ]
+            ],
+            'status' => 'HEALTHY'
+        ], $result);
+    }
+
     public function testNotifyWhenDependencyFailedThenListenerReceivesIt(): void
     {
         /** @Given the failure of an unreachable dependency */
@@ -102,6 +154,82 @@ final class HealthReportTest extends TestCase
         self::assertSame($failed, $listener->dependencies()->first());
     }
 
+    public function testToArrayWhenTwoResultsShareAKeyThenBothAreReported(): void
+    {
+        /** @Given a failing critical dependency result */
+        $critical = new DependencyHealth(
+            name: null,
+            health: Health::down(),
+            critical: true,
+            component: 'database',
+            durationInMilliseconds: 5.0
+        );
+
+        /** @And a healthy optional dependency result */
+        $optional = new DependencyHealth(
+            name: null,
+            health: Health::up(),
+            critical: false,
+            component: 'cache',
+            durationInMilliseconds: 2.5
+        );
+
+        /** @And a report built from both results under the same key */
+        $report = HealthReport::from(
+            dependencies: DependencyHealths::createLazyFromClosure(factory: static function () use (
+                $critical,
+                $optional
+            ): Generator {
+                yield 'primary' => $critical;
+                yield 'primary' => $optional;
+            })
+        );
+
+        /** @When converting the report to an array */
+        $result = $report->toArray();
+
+        /** @Then both results are there and the critical failure counts */
+        self::assertSame([
+            'checks' => [
+                [
+                    'status'                   => 'DOWN',
+                    'critical'                 => true,
+                    'component'                => 'database',
+                    'duration_in_milliseconds' => 5.0
+                ],
+                [
+                    'status'                   => 'UP',
+                    'critical'                 => false,
+                    'component'                => 'cache',
+                    'duration_in_milliseconds' => 2.5
+                ]
+            ],
+            'status' => 'UNAVAILABLE'
+        ], $result);
+    }
+
+    public function testSerializeWhenResultsAreLazyThenTheCopyReportsTheSame(): void
+    {
+        /** @Given a clock reporting a fixed elapsed time */
+        $clock = MonotonicClockFake::withElapsedInNanoseconds(nanoseconds: 5_000_000);
+
+        /** @And a failing critical dependency */
+        $dependency = Dependency::critical(
+            check: ClosureHealthCheck::from(probe: static fn(): Health => Health::down(), component: 'database')
+        );
+
+        /** @And a report built from results that are measured when they are read */
+        $report = HealthReport::from(dependencies: DependencyHealths::createLazyFromClosure(
+            factory: static fn(): array => [$dependency->measure(clock: $clock)]
+        ));
+
+        /** @When serializing and restoring the report, as a cache does */
+        $restored = unserialize(serialize($report));
+
+        /** @Then the copy reports the same */
+        self::assertEquals($report, $restored);
+    }
+
     public function testReadinessWhenCriticalIsDownThenDelegatesToUnavailable(): void
     {
         /** @Given a failing critical dependency result */
@@ -121,5 +249,71 @@ final class HealthReportTest extends TestCase
 
         /** @Then the readiness is unavailable */
         self::assertSame(Readiness::UNAVAILABLE, $readiness);
+    }
+
+    public function testToArrayWhenResultsAreLazyThenTheReportAgreesWithItself(): void
+    {
+        /** @Given a clock reporting a fixed elapsed time */
+        $clock = MonotonicClockFake::withElapsedInNanoseconds(nanoseconds: 5_000_000);
+
+        /** @And the outcomes of a dependency that recovers after its first probe */
+        $outcomes = new ArrayIterator([Health::down(), Health::up(), Health::up(), Health::up()]);
+
+        /** @And a critical dependency that reports the next outcome on each probe */
+        $dependency = Dependency::critical(check: ClosureHealthCheck::from(
+            probe: static function () use ($outcomes): Health {
+                $health = $outcomes->current();
+                $outcomes->next();
+
+                return $health;
+            },
+            component: 'database'
+        ));
+
+        /** @And a report built from results that are measured when they are read */
+        $report = HealthReport::from(dependencies: DependencyHealths::createLazyFromClosure(
+            factory: static fn(): array => [$dependency->measure(clock: $clock)]
+        ));
+
+        /** @When converting the report to an array */
+        $result = $report->toArray();
+
+        /** @Then the result and the overall status come from the same probe */
+        self::assertSame([
+            'checks' => [
+                [
+                    'status'                   => 'DOWN',
+                    'critical'                 => true,
+                    'component'                => 'database',
+                    'duration_in_milliseconds' => 5.0
+                ]
+            ],
+            'status' => 'UNAVAILABLE'
+        ], $result);
+
+        /** @And the dependency was probed once */
+        self::assertSame(1, $outcomes->key());
+    }
+
+    public function testNotifyWhenListenerNamesItsParametersDifferentlyThenReceivesTheFailure(): void
+    {
+        /** @Given a dependency down because of an exception */
+        $dependency = new DependencyHealth(
+            name: null,
+            health: Health::failed(failure: new RuntimeException(message: 'connection refused by 10.0.0.7')),
+            critical: true,
+            component: 'database',
+            durationInMilliseconds: 5.0
+        );
+
+        /** @And a listener that does not use the parameter names of the interface */
+        $listener = new FailureCounter();
+
+        /** @When notifying the listener of the report */
+        HealthReport::from(dependencies: DependencyHealths::createFrom(elements: [$dependency]))
+            ->notify(listener: $listener);
+
+        /** @Then the listener receives the failure */
+        self::assertSame(1, $listener->failures());
     }
 }

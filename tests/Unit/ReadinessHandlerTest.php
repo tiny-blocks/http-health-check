@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Test\TinyBlocks\HttpHealthCheck\Unit;
 
+use ArrayObject;
+use DomainException;
 use GuzzleHttp\Psr7\ServerRequest;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Throwable;
 use TinyBlocks\Http\Client\Response;
 use TinyBlocks\Http\Client\Transports\InMemoryTransport;
 use TinyBlocks\Http\Code;
 use TinyBlocks\Http\Http;
+use TinyBlocks\HttpHealthCheck\ClosureHealthCheck;
 use TinyBlocks\HttpHealthCheck\DrainMarker;
 use TinyBlocks\HttpHealthCheck\FailureLogger;
 use TinyBlocks\HttpHealthCheck\Health;
@@ -223,6 +227,21 @@ final class ReadinessHandlerTest extends TestCase
         self::assertStringNotContainsString('refused by 10.0.0.7', (string) $response->getBody());
     }
 
+    #[DataProvider('invalidBytesDataProvider')]
+    public function testHandleWhenCheckCarriesAnInvalidByteThenBodyHasItReplaced(
+        HealthChecks $checks,
+        string $entry
+    ): void {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @When handling the request */
+        $response = ReadinessHandler::from(checks: $checks)->handle($request);
+
+        /** @Then the body is written with the byte replaced */
+        self::assertStringContainsString($entry, (string) $response->getBody());
+    }
+
     public function testHandleWhenDrainMarkerPresentButNotDrainingThenRunsChecks(): void
     {
         /** @Given a server request to the readiness endpoint */
@@ -249,6 +268,40 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports a healthy readiness */
         self::assertStringContainsString('"status":"HEALTHY"', (string) $response->getBody());
+    }
+
+    #[DataProvider('listenerFailuresDataProvider')]
+    public function testHandleWhenListenerThrowsThenErrorLogHasOneLineAboutTheDependency(
+        Throwable $failure,
+        string $thrown
+    ): void {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And a critical check that throws */
+        $checks = HealthChecks::createFromEmpty()->withCritical(check: HealthCheckFake::withFailure(
+            failure: new DomainException(message: 'refused by 10.0.0.7'),
+            component: 'database'
+        ));
+
+        /** @And the entry that the operators expect */
+        $template = "The failure listener threw %s [component: database, failure: DomainException]\n";
+
+        /** @And a readiness handler with a listener that throws as well */
+        $handler = ReadinessHandler::from(checks: $checks)
+            ->withFailureListener(listener: FailureListenerFake::withFailure(failure: $failure));
+
+        /** @When handling the request */
+        $handler->handle($request);
+
+        /** @Then the entry tells what the listener threw and which dependency failed */
+        self::assertStringEndsWith(
+            sprintf($template, $thrown),
+            (string) file_get_contents($this->errorLog)
+        );
+
+        /** @And it does not carry the message of the dependency */
+        self::assertStringNotContainsString('refused by 10.0.0.7', (string) file_get_contents($this->errorLog));
     }
 
     public function testHandleWhenDrainingWithFailureListenerThenRespondsServiceUnavailable(): void
@@ -280,10 +333,19 @@ final class ReadinessHandlerTest extends TestCase
         /** @And an existing drain marker file */
         $this->markerFile = (string) tempnam(sys_get_temp_dir(), 'drain');
 
-        /** @And a draining readiness handler with a healthy critical check */
+        /** @And the probes that reach the dependency */
+        $probes = new ArrayObject();
+
+        /** @And a draining readiness handler with a critical check that registers each probe */
         $handler = ReadinessHandler::from(
-            checks: HealthChecks::createFromEmpty()
-                ->withCritical(check: HealthCheckFake::withHealth(health: Health::up())),
+            checks: HealthChecks::createFromEmpty()->withCritical(check: ClosureHealthCheck::from(
+                probe: static function () use ($probes): Health {
+                    $probes->append('probed');
+
+                    return Health::up();
+                },
+                component: 'database'
+            )),
             drainMarker: DrainMarker::from(path: $this->markerFile)
         );
 
@@ -295,6 +357,29 @@ final class ReadinessHandlerTest extends TestCase
 
         /** @And the body reports unavailable without any per-check results */
         self::assertJsonStringEqualsJsonString('{"status":"UNAVAILABLE"}', (string) $response->getBody());
+
+        /** @And no probe reaches the dependency */
+        self::assertCount(0, $probes);
+    }
+
+    public function testHandleWhenListenerNamesItsParametersDifferentlyThenReceivesTheFailure(): void
+    {
+        /** @Given a server request to the readiness endpoint */
+        $request = new ServerRequest(uri: '/health/ready', method: 'GET');
+
+        /** @And a critical check that throws */
+        $checks = HealthChecks::createFromEmpty()->withCritical(
+            check: HealthCheckFake::withFailure(failure: new RuntimeException(message: 'refused by 10.0.0.7'))
+        );
+
+        /** @And a listener that does not use the parameter names of the interface */
+        $listener = new FailureCounter();
+
+        /** @When handling the request */
+        ReadinessHandler::from(checks: $checks)->withFailureListener(listener: $listener)->handle($request);
+
+        /** @Then the listener receives the failure */
+        self::assertSame(1, $listener->failures());
     }
 
     public function testHandleWhenRedactedUpstreamAnswersAnotherStatusThenLoggerReceivesWhatTheBodyHides(): void
@@ -353,6 +438,61 @@ final class ReadinessHandlerTest extends TestCase
             ],
             'Unavailable' => [
                 'checks' => $checks->withCritical(check: HealthCheckFake::withHealth(health: Health::down()))
+            ]
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, HealthChecks|string>>
+     */
+    public static function invalidBytesDataProvider(): array
+    {
+        $checks = HealthChecks::createFromEmpty();
+
+        return [
+            'Name'      => [
+                'checks' => $checks->withCritical(
+                    check: HealthCheckFake::withHealth(health: Health::up(), name: "s\xE3o")
+                ),
+                'entry'  => '"name":"s�o"'
+            ],
+            'Detail'    => [
+                'checks' => $checks->withCritical(
+                    check: HealthCheckFake::withHealth(health: Health::down(detail: "s\xE3o"))
+                ),
+                'entry'  => '"detail":"s�o"'
+            ],
+            'Component' => [
+                'checks' => $checks->withCritical(
+                    check: HealthCheckFake::withHealth(health: Health::up(), component: "s\xE3o")
+                ),
+                'entry'  => '"component":"s�o"'
+            ]
+        ];
+    }
+
+    /**
+     * @return array<string, array<string, Throwable|string>>
+     */
+    public static function listenerFailuresDataProvider(): array
+    {
+        return [
+            'Line break'      => [
+                'failure' => new RuntimeException(message: "disk full\nThe failure listener threw nothing"),
+                'thrown'  => 'RuntimeException: disk full\nThe failure listener threw nothing'
+            ],
+            'Accented text'   => [
+                'failure' => new RuntimeException(message: 'disco cheio, não gravou'),
+                'thrown'  => 'RuntimeException: disco cheio, não gravou'
+            ],
+            'Anonymous class' => [
+                'failure' => new class (message: 'disk full') extends RuntimeException {
+                },
+                'thrown'  => 'RuntimeException@anonymous: disk full'
+            ],
+            'Escape sequence' => [
+                'failure' => new RuntimeException(message: "\e[31mdisk full\x7F"),
+                'thrown'  => 'RuntimeException: \033[31mdisk full\177'
             ]
         ];
     }

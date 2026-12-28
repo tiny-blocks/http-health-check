@@ -7,10 +7,10 @@ namespace TinyBlocks\HttpHealthCheck;
 /**
  * Filesystem drain signal: while the watched file exists, readiness reports UNAVAILABLE.
  *
- * <p>The presence probe clears PHP's stat cache before checking existence, so a marker removed
- * inside a long-running process is not reported as still present. It uses <code>file_exists</code>,
- * which reports a present marker even when the process cannot open it for reading, so an unreadable
- * marker still signals draining.</p>
+ * <p>The presence probe uses <code>file_exists</code>, which asks the filesystem on every call and not
+ * PHP's stat cache, so a marker removed by another process is not reported as still present. It also
+ * reports a present marker when the process cannot open it for reading, so an unreadable marker still
+ * signals draining.</p>
  */
 final readonly class DrainMarker
 {

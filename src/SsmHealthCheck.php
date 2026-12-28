@@ -12,6 +12,9 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
  *
  * <p>Configure the client with a short timeout and without retries, because the check waits for as long as the
  * client does. By default the AWS SDK sets no timeout and repeats a request that timed out.</p>
+ *
+ * <p>SSM accepts 10 of these calls per second for each account and region by default, shared by the probes of every
+ * instance, so register the check as optional.</p>
  */
 final readonly class SsmHealthCheck implements HealthCheck
 {
