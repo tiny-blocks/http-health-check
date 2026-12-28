@@ -20,18 +20,18 @@ final class DependencyHealths extends Collection
      */
     public function readiness(): Readiness
     {
-        $criticalFailures = $this->filter(
+        $criticalFailure = $this->findBy(
             static fn(DependencyHealth $dependency): bool => $dependency->isCriticalFailure()
         );
 
-        if (!$criticalFailures->isEmpty()) {
+        if (!is_null($criticalFailure)) {
             return Readiness::UNAVAILABLE;
         }
 
-        $optionalFailures = $this->filter(
+        $optionalFailure = $this->findBy(
             static fn(DependencyHealth $dependency): bool => $dependency->isOptionalFailure()
         );
 
-        return $optionalFailures->isEmpty() ? Readiness::HEALTHY : Readiness::DEGRADED;
+        return is_null($optionalFailure) ? Readiness::HEALTHY : Readiness::DEGRADED;
     }
 }

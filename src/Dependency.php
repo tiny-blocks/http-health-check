@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace TinyBlocks\HttpHealthCheck;
 
 use TinyBlocks\HttpHealthCheck\Internal\Attempt;
+use TinyBlocks\Mapper\Transient;
 use TinyBlocks\Time\MonotonicClock;
 use TinyBlocks\Time\Stopwatch;
 
 /**
  * A service dependency wrapped with its criticality, ready to be measured.
+ *
+ * <p>The check is left out of the array and JSON forms, because its client may hold credentials.</p>
  */
 final readonly class Dependency
 {
-    private function __construct(private HealthCheck $check, private bool $critical)
+    private function __construct(#[Transient] private HealthCheck $check, private bool $critical)
     {
     }
 

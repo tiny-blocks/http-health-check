@@ -13,6 +13,7 @@
         - [DoctrineHealthCheck](#doctrinehealthcheck)
         - [SsmHealthCheck](#ssmhealthcheck)
         - [HttpHealthCheck](#httphealthcheck)
+        - [ClosureHealthCheck](#closurehealthcheck)
         - [Custom checks](#custom-checks)
         - [Health](#health)
         - [RedactedHealthCheck](#redactedhealthcheck)
@@ -37,7 +38,8 @@ Liveness and readiness endpoints for PHP services, as PSR-15 request handlers. A
 probes them to decide whether to restart an instance and whether to send traffic to it.
 
 Each dependency of the service is a check, critical or optional. The library ships checks for databases, AWS SSM, and
-HTTP services, and an interface for your own. It does not route requests, so you map the handlers to your endpoints.
+HTTP services, and takes a closure or a class of yours for anything else. It does not route requests, so you map the
+handlers to your endpoints.
 
 ## Installation
 
@@ -93,7 +95,8 @@ echo $response->getBody();  # {"status":"UP"}
 #### Readiness
 
 `ReadinessHandler` runs every check and turns the outcome into a status code. Use it to decide whether the instance
-receives traffic.
+receives traffic. Keep it reachable only by the orchestrator or the load balancer, because each request runs every check
+and the body names the dependencies.
 
 | Readiness     | When                                             | HTTP status |
 |---------------|--------------------------------------------------|-------------|
@@ -211,10 +214,22 @@ The component is the one you give, and `withName` is available. Any other status
 status. Probe the liveness endpoint of the other service, not its readiness, so that an outage behind it does not reach
 you.
 
+#### ClosureHealthCheck
+
+Runs a closure that returns a [`Health`](#health), for a dependency that needs no class of its own. An exception that
+the closure throws is handled as `failed`, and so is any other return, such as `true`.
+
+```php
+$probe = static fn(): Health => is_writable('/tmp') ? Health::up() : Health::down(detail: 'It is read only.');
+ClosureHealthCheck::from(probe: $probe, component: 'storage')->check()->isUp(); # true
+```
+
+The component is the one you give, and `withName` is available.
+
 #### Custom checks
 
-Implement `HealthCheck` for any other dependency. `component()` is a generic category, and `name()` tells apart checks
-of the same component, or is `null`. Neither may reveal a host.
+Implement `HealthCheck` for a check that deserves a class of its own. `component()` is a generic category, and `name()`
+tells apart checks of the same component, or is `null`. Neither may reveal a host.
 
 ```php
 <?php
@@ -293,18 +308,23 @@ $checks = HealthChecks::createFromEmpty()->withCritical(check: RedactedHealthChe
 
 The library sets no timeout, and the checks run one after the other, so the response takes the sum of their times. An
 optional check that hangs delays it as much as a critical one. Give the checks clients of their own with short timeouts,
-and keep the sum below the timeout of the probe, which is 1 second by default in Kubernetes.
+and give the probe a timeout above the sum, because the default of Kubernetes is 1 second.
 
-| Check                 | Set in the client                                                        |
-|-----------------------|--------------------------------------------------------------------------|
-| `DoctrineHealthCheck` | `'driverOptions' => [PDO::ATTR_TIMEOUT => 1]`, for a PDO driver.         |
-| `SsmHealthCheck`      | `'http' => ['timeout' => 1, 'connect_timeout' => 0.5]`, `'retries' => 0` |
-| `HttpHealthCheck`     | `['timeout' => 1, 'connect_timeout' => 0.5]`, for Guzzle.                |
+| Check                 | Client      | Options                                                                  |
+|-----------------------|-------------|--------------------------------------------------------------------------|
+| `DoctrineHealthCheck` | `mysqli`    | `[MYSQLI_OPT_CONNECT_TIMEOUT => 1, MYSQLI_OPT_READ_TIMEOUT => 1]`        |
+| `DoctrineHealthCheck` | `pdo_pgsql` | `[PDO::ATTR_TIMEOUT => 1]`                                               |
+| `SsmHealthCheck`      | AWS SDK     | `'http' => ['timeout' => 1, 'connect_timeout' => 0.5]`, `'retries' => 0` |
+| `HttpHealthCheck`     | Guzzle      | `['timeout' => 1, 'connect_timeout' => 0.5]`                             |
 
-* **Doctrine.** The option limits the connection, not the query. Limit the query in the database, for example with
-  `statement_timeout` in PostgreSQL.
+* **MySQL.** Set the options as `driverOptions`, on a connection that only the check uses, because the read limit also
+  cuts slow queries. With `pdo_mysql`, `PDO::ATTR_TIMEOUT` limits only the TCP connect, and a server that accepts and
+  stays silent holds the check for `mysqlnd.net_read_timeout`, one day by default.
+* **PostgreSQL.** The option, also in `driverOptions`, limits only the connection. `statement_timeout` limits the query
+  while the server runs, and `request_terminate_timeout` of PHP-FPM is the last limit when it freezes.
 * **AWS SDK.** It has no timeout by default, and repeats a request that timed out. Credentials that come from the
-  metadata service of AWS have a timeout of their own, `AWS_METADATA_SERVICE_TIMEOUT`.
+  metadata service of AWS have a timeout of their own, `AWS_METADATA_SERVICE_TIMEOUT`, which is 1 second and is paid
+  twice.
 
 #### drainMarker
 
@@ -410,7 +430,8 @@ $checks->report()->notify(listener: FailureLogger::from(logger: $logger));
 ### 01. Should the liveness endpoint check the database?
 
 No. A failing liveness probe restarts the process, and a restart does not repair a database. Dependencies belong to the
-readiness endpoint.
+readiness endpoint. Amazon ECS also replaces a task that fails the health check of its target group, so point that check
+to the liveness endpoint.
 
 ### 02. Should a dependency be critical or optional?
 

@@ -4,24 +4,33 @@ declare(strict_types=1);
 
 namespace TinyBlocks\HttpHealthCheck;
 
+use Generator;
 use TinyBlocks\Collection\Collection;
-use TinyBlocks\HttpHealthCheck\Internal\Assessment;
+use TinyBlocks\Time\SystemMonotonicClock;
 
 /**
- * Immutable, type-safe collection of health checks, each registered as critical or optional.
+ * Immutable collection of health checks, each registered as critical or optional.
  *
  * @extends Collection<Dependency>
  */
 final class HealthChecks extends Collection
 {
     /**
-     * Runs every registered check and reports the aggregate health.
+     * Runs every registered check once and reports the aggregate health.
      *
      * @return HealthReport The per-dependency results and the overall readiness.
      */
     public function report(): HealthReport
     {
-        return Assessment::of(checks: $this)->run();
+        $clock = new SystemMonotonicClock();
+
+        return HealthReport::from(dependencies: DependencyHealths::createLazyFromClosure(
+            factory: function () use ($clock): Generator {
+                foreach ($this as $dependency) {
+                    yield $dependency->measure(clock: $clock);
+                }
+            }
+        ));
     }
 
     /**

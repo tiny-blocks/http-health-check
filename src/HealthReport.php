@@ -16,12 +16,16 @@ final readonly class HealthReport
     /**
      * Creates a HealthReport from the measured per-dependency results.
      *
+     * <p>The results are read once, here, and their keys are discarded.</p>
+     *
      * @param DependencyHealths $dependencies The measured results.
      * @return HealthReport The report.
      */
     public static function from(DependencyHealths $dependencies): HealthReport
     {
-        return new HealthReport(dependencies: $dependencies);
+        $measured = DependencyHealths::createFromEmpty()->merge(other: $dependencies)->elements();
+
+        return new HealthReport(dependencies: DependencyHealths::createFrom(elements: $measured));
     }
 
     /**
@@ -41,13 +45,13 @@ final readonly class HealthReport
     /**
      * Returns the HealthReport as an associative array.
      *
-     * @return array<string, mixed> The per-check results and the overall status.
+     * @return array<string, mixed> The list of per-check results and the overall status.
      */
     public function toArray(): array
     {
         $checks = $this->dependencies
             ->map(static fn(DependencyHealth $dependency): array => $dependency->toArray())
-            ->toArray();
+            ->elements();
 
         return [
             'checks' => $checks,
