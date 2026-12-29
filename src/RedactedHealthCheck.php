@@ -9,7 +9,7 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 /**
  * {@see HealthCheck} that hides the detail written by the check it decorates.
  *
- * <p>Wrap a check whose detail is not safe to expose. An UP outcome loses its detail, and a DOWN
+ * <p>Wrap a check whose detail is not safe to expose. The UP outcome loses its detail, and the DOWN
  * outcome carries a fixed neutral one, also when the decorated check throws. The failure behind a DOWN
  * outcome, when there is one, still reaches the {@see FailureListener}.</p>
  */
