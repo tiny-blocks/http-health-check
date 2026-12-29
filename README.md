@@ -130,6 +130,9 @@ The message of an exception never reaches the body, because it can reveal hosts,
 `HealthChecks` holds the checks, starting from `createFromEmpty()`. The checks of the library use a client that you
 create, so they wait for as long as it does. Give it short [timeouts](#timeouts).
 
+Raises `TinyBlocks\HttpHealthCheck\Exceptions\DependencyIsInvalid` when an element is registered without its
+criticality, for example a check given to `createFrom`. A lazy set and `merge` raise it when the checks run.
+
 #### withCritical and withOptional
 
 Register a check. When a critical one is down, the instance leaves the rotation. When an optional one is down, it stays,
@@ -158,6 +161,8 @@ The component is `database`.
 #### SsmHealthCheck
 
 Is up when AWS SSM answers `DescribeParameters`, so the credentials need that permission. It needs `aws/aws-sdk-php`.
+`withTimeout` limits the call in seconds, whatever the client says, and `withName` is available. A client in the
+`adaptive` retry mode can also wait before the call, after AWS limits its rate.
 
 ```php
 <?php
@@ -168,18 +173,21 @@ use Aws\Ssm\SsmClient;
 use TinyBlocks\HttpHealthCheck\HealthChecks;
 use TinyBlocks\HttpHealthCheck\SsmHealthCheck;
 
-$client = new SsmClient([
-    'http'    => ['timeout' => 1, 'connect_timeout' => 0.5],
-    'region'  => 'us-east-1',
-    'retries' => 0,
-    'version' => 'latest'
-]);
+$client = new SsmClient(['region' => 'us-east-1', 'version' => 'latest']);
 
 $checks = HealthChecks::createFromEmpty()
-    ->withOptional(check: SsmHealthCheck::from(client: $client)->withName(name: 'parameters'));
+    ->withOptional(check: SsmHealthCheck::from(client: $client)->withTimeout(seconds: 0.5));
 ```
 
-The component is `ssm`.
+The component is `ssm`. With `withTimeout` the call is never repeated. Without it, the timeouts and the retries are the
+ones of the client.
+
+SSM accepts 10 of these calls per second for each account and region by default, shared by every instance. An answer
+that only says that the call was throttled counts as up, because the service answered. Any other failure is down, and so
+is a throttled call of the service that gives the credentials.
+
+Raises `TinyBlocks\HttpHealthCheck\Exceptions\TimeoutOutOfRange` when the timeout is not finite, or is below 0.001,
+because the client reads zero as no limit.
 
 #### HttpHealthCheck
 
@@ -306,25 +314,26 @@ $checks = HealthChecks::createFromEmpty()->withCritical(check: RedactedHealthChe
 
 #### Timeouts
 
-The library sets no timeout, and the checks run one after the other, so the response takes the sum of their times. An
-optional check that hangs delays it as much as a critical one. Give the checks clients of their own with short timeouts,
-and give the probe a timeout above the sum, because the default of Kubernetes is 1 second.
+The library sets no timeout by default, and the checks run one after the other, so the response takes the sum of their
+times. An optional check that hangs delays it as much as a critical one. Give the checks short timeouts, in clients of
+their own or with `withTimeout`, and give the probe a timeout above the sum, because the default of Kubernetes is 1
+second.
 
-| Check                 | Client      | Options                                                                  |
-|-----------------------|-------------|--------------------------------------------------------------------------|
-| `DoctrineHealthCheck` | `mysqli`    | `[MYSQLI_OPT_CONNECT_TIMEOUT => 1, MYSQLI_OPT_READ_TIMEOUT => 1]`        |
-| `DoctrineHealthCheck` | `pdo_pgsql` | `[PDO::ATTR_TIMEOUT => 1]`                                               |
-| `SsmHealthCheck`      | AWS SDK     | `'http' => ['timeout' => 1, 'connect_timeout' => 0.5]`, `'retries' => 0` |
-| `HttpHealthCheck`     | Guzzle      | `['timeout' => 1, 'connect_timeout' => 0.5]`                             |
+| Check                 | Client      | Limit                                                             |
+|-----------------------|-------------|-------------------------------------------------------------------|
+| `DoctrineHealthCheck` | `mysqli`    | `[MYSQLI_OPT_CONNECT_TIMEOUT => 1, MYSQLI_OPT_READ_TIMEOUT => 1]` |
+| `DoctrineHealthCheck` | `pdo_pgsql` | `[PDO::ATTR_TIMEOUT => 1]`                                        |
+| `SsmHealthCheck`      | AWS SDK     | `withTimeout(seconds: 0.5)`                                       |
+| `HttpHealthCheck`     | Guzzle      | `['timeout' => 1, 'connect_timeout' => 0.5]`                      |
 
 * **MySQL.** Set the options as `driverOptions`, on a connection that only the check uses, because the read limit also
   cuts slow queries. With `pdo_mysql`, `PDO::ATTR_TIMEOUT` limits only the TCP connect, and a server that accepts and
   stays silent holds the check for `mysqlnd.net_read_timeout`, one day by default.
 * **PostgreSQL.** The option, also in `driverOptions`, limits only the connection. `statement_timeout` limits the query
   while the server runs, and `request_terminate_timeout` of PHP-FPM is the last limit when it freezes.
-* **AWS SDK.** It has no timeout by default, and repeats a request that timed out. Credentials that come from the
-  metadata service of AWS have a timeout of their own, `AWS_METADATA_SERVICE_TIMEOUT`, which is 1 second and is paid
-  twice.
+* **AWS SDK.** It has no timeout by default, and repeats a request that timed out or was throttled. `withTimeout` limits
+  the call and not the credentials, which keep the limit of their provider. The ones that come from the metadata service
+  of AWS have `AWS_METADATA_SERVICE_TIMEOUT`, which is 1 second and is paid twice.
 
 #### drainMarker
 
