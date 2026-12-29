@@ -2,8 +2,6 @@
 
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/tiny-blocks/http-health-check/blob/main/LICENSE)
 
-Documentation: [tiny-blocks.github.io/http-health-check](https://tiny-blocks.github.io/http-health-check/)
-
 * [Overview](#overview)
 * [Installation](#installation)
 * [How to use](#how-to-use)
@@ -42,6 +40,8 @@ probes them to decide whether to restart an instance and whether to send traffic
 Each dependency of the service is a check, critical or optional. The library ships checks for databases, AWS SSM, and
 HTTP services, and takes a closure or a class of yours for anything else. It does not route requests, so you map the
 handlers to your endpoints.
+
+Documentation: [tiny-blocks.github.io/http-health-check](https://tiny-blocks.github.io/http-health-check/)
 
 ## Installation
 
