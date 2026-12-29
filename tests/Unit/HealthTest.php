@@ -13,7 +13,7 @@ final class HealthTest extends TestCase
 {
     public function testUpWhenDetailGivenThenCarriesDetail(): void
     {
-        /** @When building an UP health with a detail */
+        /** @When building a health with the status UP and a detail */
         $health = Health::up(detail: 'all good');
 
         /** @Then it carries the detail */
@@ -31,7 +31,7 @@ final class HealthTest extends TestCase
 
     public function testUpWhenNoDetailThenStatusIsUpWithoutDetail(): void
     {
-        /** @When building an UP health without a detail */
+        /** @When building a health with the status UP and no detail */
         $health = Health::up();
 
         /** @Then the status is UP */
