@@ -188,7 +188,7 @@ final class HealthReportTest extends TestCase
         /** @When converting the report to an array */
         $result = $report->toArray();
 
-        /** @Then both results are there and the critical failure counts */
+        /** @Then both results are there, and the critical failure counts */
         self::assertSame([
             'checks' => [
                 [
