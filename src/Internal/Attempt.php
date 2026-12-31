@@ -10,16 +10,10 @@ use TinyBlocks\HttpHealthCheck\Health;
 
 final readonly class Attempt
 {
-    /**
-     * @param Closure(): Health $probe
-     */
     private function __construct(private Closure $probe)
     {
     }
 
-    /**
-     * @param Closure(): Health $probe
-     */
     public static function of(Closure $probe): Attempt
     {
         return new Attempt(probe: $probe);

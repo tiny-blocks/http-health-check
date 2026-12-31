@@ -47,7 +47,7 @@ final readonly class ReadinessHandler implements RequestHandlerInterface
 
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
-        if (!is_null($this->drainMarker) && $this->drainMarker->isDraining()) {
+        if ($this->drainMarker?->isDraining() === true) {
             return HealthResponse::from(
                 body: ['status' => Readiness::UNAVAILABLE->value],
                 code: Code::SERVICE_UNAVAILABLE
@@ -57,11 +57,7 @@ final readonly class ReadinessHandler implements RequestHandlerInterface
         $report = $this->checks->report();
         $report->notify(listener: $this->listener);
 
-        if ($report->readiness()->isUnavailable()) {
-            return HealthResponse::from(body: $report->toArray(), code: Code::SERVICE_UNAVAILABLE);
-        }
-
-        return HealthResponse::from(body: $report->toArray(), code: Code::OK);
+        return HealthResponse::reporting(report: $report);
     }
 
     /**
