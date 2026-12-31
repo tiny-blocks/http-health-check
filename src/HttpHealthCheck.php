@@ -4,10 +4,8 @@ declare(strict_types=1);
 
 namespace TinyBlocks\HttpHealthCheck;
 
-use TinyBlocks\Http\Client\Request;
 use TinyBlocks\Http\Http;
-use TinyBlocks\HttpHealthCheck\Exceptions\HealthProbeUnsuccessful;
-use TinyBlocks\HttpHealthCheck\Internal\Attempt;
+use TinyBlocks\HttpHealthCheck\Internal\UpstreamProbe;
 
 /**
  * {@see HealthCheck} that verifies an upstream service by sending a GET request to its health endpoint.
@@ -50,21 +48,7 @@ final readonly class HttpHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        return Attempt::of(probe: function (): Health {
-            $response = $this->http->send(request: Request::get(url: $this->path));
-
-            if ($response->isSuccess()) {
-                return Health::up();
-            }
-
-            $statusCode = $response->statusCode();
-            $template = 'The dependency answered its health probe with status %d.';
-
-            return Health::failedWithDetail(
-                detail: sprintf($template, $statusCode),
-                failure: HealthProbeUnsuccessful::fromStatusCode(statusCode: $statusCode)
-            );
-        })->health();
+        return UpstreamProbe::from(http: $this->http, path: $this->path)->health();
     }
 
     /**

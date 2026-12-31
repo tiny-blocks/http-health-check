@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace TinyBlocks\HttpHealthCheck;
 
 use Closure;
-use Generator;
 use TinyBlocks\Collection\Collection;
 use TinyBlocks\HttpHealthCheck\Exceptions\DependencyIsInvalid;
+use TinyBlocks\HttpHealthCheck\Internal\Measurements;
 use TinyBlocks\HttpHealthCheck\Internal\Registration;
 use TinyBlocks\Time\SystemMonotonicClock;
 
@@ -25,9 +25,9 @@ final class HealthChecks extends Collection
     {
         $checks = parent::createFrom(elements: $elements);
 
-        foreach ($checks as $element) {
+        $checks->each(static function (mixed $element): void {
             Registration::of(element: $element)->dependency();
-        }
+        });
 
         return $checks;
     }
@@ -50,15 +50,9 @@ final class HealthChecks extends Collection
      */
     public function report(): HealthReport
     {
-        $clock = new SystemMonotonicClock();
+        $measurements = Measurements::of(checks: $this, clock: new SystemMonotonicClock());
 
-        return HealthReport::from(dependencies: DependencyHealths::createLazyFromClosure(
-            factory: function () use ($clock): Generator {
-                foreach ($this as $dependency) {
-                    yield Registration::of(element: $dependency)->dependency()->measure(clock: $clock);
-                }
-            }
-        ));
+        return HealthReport::from(dependencies: $measurements->toDependencyHealths());
     }
 
     /**

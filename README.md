@@ -125,6 +125,12 @@ Raises `DependencyIsInvalid` when an element is registered without its criticali
 
 Creates the set from a closure that returns the list. The closure is called at once.
 
+```php
+$database = Dependency::critical(check: DoctrineHealthCheck::from(connection: $connection));
+$checks = HealthChecks::createFromClosure(factory: static fn(): array => [$database]);
+$checks->count(); # 1
+```
+
 Raises `DependencyIsInvalid` as [HealthChecks::createFrom](#healthcheckscreatefrom) does.
 
 #### HealthChecks::add
@@ -241,6 +247,11 @@ $handler->handle(new ServerRequest('GET', '/health/ready'))->getStatusCode(); # 
 
 Watches `/tmp/draining`.
 
+```php
+$handler = ReadinessHandler::from(checks: $checks, drainMarker: DrainMarker::default());
+$handler->handle(new ServerRequest('GET', '/health/ready'))->getStatusCode(); # 200
+```
+
 #### DrainMarker::isDraining
 
 Tells whether the file exists.
@@ -310,10 +321,19 @@ DoctrineHealthCheck::from(connection: $connection)->check()->isUp(); # true
 
 Returns a generic category, such as `database`. It must not reveal a host, and must not throw.
 
+```php
+new DirectoryHealthCheck(path: '/var/uploads')->component(); # storage
+```
+
 #### HealthCheck::name
 
 Returns the text that tells apart checks of the same component, or `null`. It must not reveal a host, and must not
 throw.
+
+```php
+new DirectoryHealthCheck(path: '/var/uploads')->name();     # uploads
+DoctrineHealthCheck::from(connection: $connection)->name(); # null
+```
 
 ### Health
 
@@ -371,13 +391,27 @@ Health::down(detail: 'db-1 refused root')->redacted()->detail; # The dependency 
 
 Tells whether the status is UP.
 
+```php
+$broken = DoctrineHealthCheck::from(connection: $connection)->withQuery(query: 'SELECT * FROM missing');
+$broken->check()->isUp(); # false
+```
+
 #### Health::isDown
 
 Tells whether the status is DOWN.
 
+```php
+Health::failed(failure: new RuntimeException('Connection refused.'))->isDown(); # true
+```
+
 #### Health::failure
 
 Returns the exception, or `null` when there is none. Never publish its message.
+
+```php
+new DirectoryHealthCheck(path: '/missing')->check()->failure()::class; # UnexpectedValueException
+Health::down(detail: 'The disk is read only.')->failure();             # null
+```
 
 ### Status
 
@@ -478,9 +512,19 @@ is a throttled call of the service that gives the credentials.
 Creates the check for a client. The timeouts and the retries are the ones of the client. By default, the AWS SDK has no
 timeout, and repeats a request that timed out or was throttled.
 
+```php
+$options = ['region' => 'us-east-1', 'version' => 'latest', 'http' => ['timeout' => 1], 'retries' => 0];
+SsmHealthCheck::from(client: new SsmClient($options))->component(); # ssm
+```
+
 #### SsmHealthCheck::withTimeout
 
 Limits the call in seconds, whatever the client says. The call is then never repeated.
+
+```php
+$check = SsmHealthCheck::from(client: $client)->withTimeout(seconds: 0.5);
+$check->check()->isUp(); # true
+```
 
 The limit is for the call and not for the credentials, which keep the limit of their provider. The ones that come from
 the metadata service of AWS have `AWS_METADATA_SERVICE_TIMEOUT`, which is 1 second and is paid twice. A client in the
@@ -491,6 +535,10 @@ Raises `TimeoutOutOfRange` when the timeout is not finite, or is below 0.001, be
 #### SsmHealthCheck::withName
 
 Sets the name, which tells apart the checks of the same component.
+
+```php
+SsmHealthCheck::from(client: $client)->withName(name: 'parameters')->name(); # parameters
+```
 
 ### HttpHealthCheck
 
@@ -531,9 +579,19 @@ Probe the liveness endpoint of the other service, not its readiness, so that an 
 
 Creates the check from the client, the path of the endpoint, and the component.
 
+```php
+$check = HttpHealthCheck::from(http: $payment, path: '/health/live', component: 'payment');
+$check->check()->isUp(); # true
+```
+
 #### HttpHealthCheck::withName
 
 Sets the name, which tells apart the checks of the same component.
+
+```php
+$check = HttpHealthCheck::from(http: $payment, path: '/cards/health/live', component: 'payment');
+$check->withName(name: 'cards')->name(); # cards
+```
 
 ### ClosureHealthCheck
 
@@ -601,6 +659,12 @@ final class FailureCounter implements FailureListener
 Receives the exception and the [DependencyHealth](#dependencyhealth) of the check. It is called once for each exception,
 after all the checks ran.
 
+```php
+$counter = new FailureCounter();
+$checks->withOptional(check: new DirectoryHealthCheck(path: '/missing'))->report()->notify(listener: $counter);
+$counter->failures; # ['storage' => 1]
+```
+
 ### FailureLogger
 
 Writes each exception to a PSR-3 logger, as one entry with the message `Health check failed.` The level is `error` for a
@@ -621,6 +685,14 @@ so send these entries to a log that only operators read.
 
 Creates the listener from the logger that receives the entries.
 
+```php
+$listener = FailureLogger::from(logger: $logger);
+$checks->withOptional(check: new DirectoryHealthCheck(path: '/missing'))->report()->notify(listener: $listener);
+# warning Health check failed. {"name":"uploads","component":"storage",
+# "failure_class":"UnexpectedValueException","failure_message":"FilesystemIterator::__construct(/missing):
+# Failed to open directory: No such file or directory"}, and the exception in its field.
+```
+
 ### HealthReport
 
 The outcome of all the checks. [HealthChecks::report](#healthchecksreport) creates it.
@@ -628,6 +700,12 @@ The outcome of all the checks. [HealthChecks::report](#healthchecksreport) creat
 #### HealthReport::from
 
 Creates a report from [DependencyHealths](#dependencyhealths). The outcomes are read once, here.
+
+```php
+$database = new DependencyHealth(null, Health::down(), true, 'database', 4.2);
+$report = HealthReport::from(dependencies: DependencyHealths::createFrom(elements: [$database]));
+$report->readiness(); # Readiness::UNAVAILABLE
+```
 
 #### HealthReport::readiness
 
@@ -725,13 +803,31 @@ $dependency->isOptionalFailure(); # false
 
 Tells whether the check is critical and is down.
 
+```php
+$cache = new DependencyHealth(null, Health::down(), false, 'cache', 1.8);
+$cache->isCriticalFailure(); # false
+```
+
 #### DependencyHealth::isOptionalFailure
 
 Tells whether the check is optional and is down.
 
+```php
+$uploads = Dependency::optional(check: new DirectoryHealthCheck(path: '/missing'));
+$uploads->measure(clock: new SystemMonotonicClock())->isOptionalFailure(); # true
+```
+
 #### DependencyHealth::notify
 
 Delivers the exception of the check to a [FailureListener](#failurelistener), when there is one.
+
+```php
+$health = Health::failed(failure: new RuntimeException('Connection refused.'));
+$dependency = new DependencyHealth('primary', $health, true, 'database', 4.2);
+$dependency->notify(listener: FailureLogger::from(logger: $logger));
+# error Health check failed. {"name":"primary","component":"database","failure_class":"RuntimeException",
+# "failure_message":"Connection refused."}, and the exception in its field.
+```
 
 #### DependencyHealth::toArray
 
@@ -752,9 +848,19 @@ create it.
 
 Creates a critical one from a check.
 
+```php
+$database = Dependency::critical(check: DoctrineHealthCheck::from(connection: $connection));
+HealthChecks::createFrom(elements: [$database])->report()->readiness(); # Readiness::HEALTHY
+```
+
 #### Dependency::optional
 
 Creates an optional one from a check.
+
+```php
+$uploads = Dependency::optional(check: new DirectoryHealthCheck(path: '/missing'));
+HealthChecks::createFrom(elements: [$uploads])->report()->readiness(); # Readiness::DEGRADED
+```
 
 #### Dependency::measure
 

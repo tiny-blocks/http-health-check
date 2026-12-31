@@ -4,12 +4,10 @@ declare(strict_types=1);
 
 namespace TinyBlocks\HttpHealthCheck;
 
-use Aws\Ssm\Exception\SsmException;
 use Aws\Ssm\SsmClient;
 use TinyBlocks\HttpHealthCheck\Exceptions\TimeoutOutOfRange;
-use TinyBlocks\HttpHealthCheck\Internal\Attempt;
 use TinyBlocks\HttpHealthCheck\Internal\CallLimit;
-use TinyBlocks\HttpHealthCheck\Internal\ThrottlingCode;
+use TinyBlocks\HttpHealthCheck\Internal\ParameterStoreProbe;
 
 /**
  * {@see HealthCheck} that verifies AWS SSM availability through a lightweight describe call.
@@ -44,17 +42,7 @@ final readonly class SsmHealthCheck implements HealthCheck
 
     public function check(): Health
     {
-        return Attempt::of(probe: function (): Health {
-            try {
-                $this->client->describeParameters(['MaxResults' => 1, ...$this->limit->options]);
-            } catch (SsmException $exception) {
-                if (is_null(ThrottlingCode::tryFrom(($exception->getAwsErrorCode() ?? '')))) {
-                    throw $exception;
-                }
-            }
-
-            return Health::up();
-        })->health();
+        return ParameterStoreProbe::from(limit: $this->limit, client: $this->client)->health();
     }
 
     /**

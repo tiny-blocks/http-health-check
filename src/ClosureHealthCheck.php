@@ -18,9 +18,6 @@ use TinyBlocks\HttpHealthCheck\Internal\Attempt;
  */
 final readonly class ClosureHealthCheck implements HealthCheck
 {
-    /**
-     * @param Closure(): Health $probe
-     */
     private function __construct(private ?string $name, private Closure $probe, private string $component)
     {
     }

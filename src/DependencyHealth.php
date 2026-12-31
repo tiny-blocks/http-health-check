@@ -39,22 +39,14 @@ final readonly class DependencyHealth
      */
     public function toArray(): array
     {
-        $payload = [];
-
-        if (!is_null($this->name)) {
-            $payload['name'] = $this->name;
-        }
-
-        if (!is_null($this->health->detail)) {
-            $payload['detail'] = $this->health->detail;
-        }
-
-        $payload['status'] = $this->health->status->value;
-        $payload['critical'] = $this->critical;
-        $payload['component'] = $this->component;
-        $payload['duration_in_milliseconds'] = $this->durationInMilliseconds;
-
-        return $payload;
+        return array_filter([
+            'name'                     => $this->name,
+            'detail'                   => $this->health->detail,
+            'status'                   => $this->health->status->value,
+            'critical'                 => $this->critical,
+            'component'                => $this->component,
+            'duration_in_milliseconds' => $this->durationInMilliseconds
+        ], static fn(mixed $field): bool => !is_null($field));
     }
 
     /**

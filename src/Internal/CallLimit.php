@@ -10,9 +10,6 @@ final readonly class CallLimit
 {
     private const float SHORTEST_TIMEOUT = 0.001;
 
-    /**
-     * @param array{'@http'?: array<string, float>, '@retries'?: int} $options
-     */
     private function __construct(public array $options)
     {
     }
